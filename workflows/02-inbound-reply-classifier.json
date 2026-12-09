@@ -1,5 +1,5 @@
 {
-  "name": "S4-SW02: Inbound Reply Dedupe & AI Intent Classifier",
+  "name": "Inbound Reply Dedupe & Intent Classifier",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S4-SW02: Inbound Reply Dedupe and AI Intent Classifier\n\n### How it works\n\nBuilt for non-HIPAA appointment studio reminder scheduling, two-step cancel confirmation, and race-free Top-3 waitlist backfilling. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Dedupe, Opt-Out and Deterministic Keyword Bypass: Bypasses LLM completely for STOP, Confirm Cancel, CLAIM and CONFIRM. Upserts sms_opt_outs and deduplicates message_id in Postgres.\n2. Stripped Free-Text AI Classification (AI Boundary): Temp 0, 10s timeout; falls back to ambiguous on error. Never triggers calendar release or slot claim directly.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision appointments_state, inbound_messages, outbound_queue, waitlist_offers, patient_cooldowns, sms_opt_outs, escalation_tickets, workflow_heartbeats.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Google Calendar OAuth2, WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a cancel request 30 hours out to verify the two-step Confirm Cancel prompt, a late cancel under 24 hours, and a STOP opt-out that bypasses OpenAI.\n\n### Customization\n\n- Edit studio quiet hours (08:00 to 20:00), the 24-hour cancellation cutoff, or the 14-day inbound log retention window in the policy Code and SQL nodes.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## Inbound Reply Dedupe & Intent Classifier\n\n### How it works\n\nProcesses every client reply before any calendar or waitlist change happens. First, `Normalize Phone PII and Keywords` converts the sender phone to E.164, scrubs personal details, computes a pure-JS SHA-256 phone hash, and checks for exact deterministic keywords (`STOP`, `Confirm Cancel`, and `CLAIM`). PostgreSQL deduplicates on `message_id`, records `STOP` opt-outs immediately in `sms_opt_outs`, and loads the client's active booking or waitlist offer. Exact keyword hits bypass the LLM completely; free-text messages call OpenAI at temperature `0` with a 10-second timeout and structured schema parser, falling back to `ambiguous` on error.\n\n### Setup\n\n1. Attach PostgreSQL and OpenAI API credentials.\n2. Confirm `inbound_messages`, `sms_opt_outs`, `appointments_state`, and `waitlist_offers` exist in PostgreSQL.\n3. Copy this workflow ID into `Classify Inbound Reply` inside `00-studio-orchestrator.json`.\n\n### Customization\n\nAdd studio-specific opt-out or confirmation keywords in `Normalize Phone PII and Keywords`, or refine the six intent categories (`confirm`, `reschedule_request`, `cancel_intent`, `running_late`, `service_question`, `ambiguous`) inside `Classify Free-Text Reply`.",
         "width": 592,
-        "height": 992
+        "height": 864
       }
     },
     {
@@ -84,7 +84,7 @@
     },
     {
       "id": "361940cf-eca1-4aa8-9b4d-3e34a086369f",
-      "name": "E 164 PII Scrub and Keyword Bypass",
+      "name": "Normalize Phone PII and Keywords",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
@@ -96,7 +96,7 @@
         "language": "javaScript",
         "jsCode": "function sha256Hex(ascii) {\n  function rightRotate(v, a) { return (v >>> a) | (v << (32 - a)); }\n  const maxWord = Math.pow(2, 32);\n  let result = '';\n  const words = [];\n  const bitLen = ascii.length * 8;\n  const hash = [];\n  const k = [];\n  let primeCounter = 0;\n  const isComposite = {};\n  for (let candidate = 2; primeCounter < 64; candidate++) {\n    if (!isComposite[candidate]) {\n      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;\n      hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;\n      k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;\n    }\n  }\n  ascii += '\\x80';\n  while (ascii.length % 64 - 56) ascii += '\\x00';\n  for (let i = 0; i < ascii.length; i++) {\n    const j = ascii.charCodeAt(i);\n    words[i >> 2] |= j << ((3 - i) % 4) * 8;\n  }\n  words[words.length] = (bitLen / maxWord) | 0;\n  words[words.length] = bitLen;\n  for (let j = 0; j < words.length;) {\n    const w = words.slice(j, j += 16);\n    const oldHash = hash.slice(0);\n    for (let i = 0; i < 64; i++) {\n      const w15 = w[i - 15], w2 = w[i - 2];\n      const a = hash[0], e = hash[4];\n      const temp1 = hash[7] + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i] + (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) | 0);\n      const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));\n      hash.unshift((temp1 + temp2) | 0);\n      hash[4] = (hash[4] + temp1) | 0;\n      hash.pop();\n    }\n    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;\n  }\n  for (let i = 0; i < 8; i++) {\n    for (let j = 3; j + 1; j--) {\n      const b = (hash[i] >> (j * 8)) & 255;\n      result += ((b < 16) ? '0' : '') + b.toString(16);\n    }\n  }\n  return result;\n}\nconst req = $input.first()?.json || {};\nconst digits = String(req.from_phone || '').replace(/\\D/g, '');\nconst phoneE164 = digits.length === 10 ? ('+1' + digits) : (digits ? '+' + digits : '');\nconst phoneHash = sha256Hex(phoneE164 || 'unknown');\nconst rawText = String(req.body_text || '').trim();\nconst scrubbed = rawText\n  .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')\n  .replace(/\\+?\\d[\\d\\s()-]{7,}\\d/g, '[REDACTED_PHONE]')\n  .replace(/\\b\\d{12,19}\\b/g, '[REDACTED_CARD]');\nlet bypassLlm = false;\nlet intent = 'needs_llm';\nlet isOptOut = false;\nif (/^(stop|unsubscribe|opt\\s*out|cancel\\s*all)$/i.test(rawText)) {\n  bypassLlm = true;\n  intent = 'opt_out';\n  isOptOut = true;\n} else if (/^confirm\\s+cancel$/i.test(rawText)) {\n  bypassLlm = true;\n  intent = 'confirm_cancel';\n} else if (/^(claim|yes\\s*claim|book\\s*slot)(\\s+\\S+)?$/i.test(rawText)) {\n  bypassLlm = true;\n  intent = 'claim_waitlist';\n} else if (/^(confirm|confirmed|yes|y)$/i.test(rawText)) {\n  bypassLlm = true;\n  intent = 'confirm';\n}\nreturn [{\n  json: {\n    message_id: String(req.message_id || ('MSG-' + phoneHash.slice(0, 10))),\n    channel: String(req.channel || 'whatsapp'),\n    phone_e164: phoneE164,\n    phone_hash: phoneHash,\n    scrubbed_text: scrubbed,\n    bypass_llm: bypassLlm,\n    intent,\n    is_opt_out: isOptOut,\n  },\n}];"
       },
-      "notes": "Why Code: Normalizes phone to E.164, hashes phone_hash, scrubs PII, and deterministically bypasses LLM for STOP, Confirm Cancel, CLAIM, and CONFIRM keywords."
+      "notes": "Normalizes phone to E.164, hashes phone_hash, scrubs PII, and deterministically bypasses LLM for STOP, Confirm Cancel, CLAIM, and CONFIRM keywords."
     },
     {
       "id": "038a2de0-9e39-4847-bfbb-d42625de39b4",
@@ -120,7 +120,7 @@
     },
     {
       "id": "f154834f-28d0-4220-ac90-4c2be05929a6",
-      "name": "Deterministic Token Bypass LLM",
+      "name": "Matched Exact Keyword",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
@@ -138,7 +138,7 @@
           "conditions": [
             {
               "id": "bp1",
-              "leftValue": "={{ Boolean($('E 164 PII Scrub and Keyword Bypass').item.json.bypass_llm) }}",
+              "leftValue": "={{ Boolean($('Normalize Phone PII and Keywords').item.json.bypass_llm) }}",
               "operator": {
                 "type": "boolean",
                 "operation": "true",
@@ -168,7 +168,7 @@
             {
               "id": "in1",
               "name": "intent",
-              "value": "={{ $('E 164 PII Scrub and Keyword Bypass').item.json.intent }}",
+              "value": "={{ $('Normalize Phone PII and Keywords').item.json.intent }}",
               "type": "string"
             },
             {
@@ -180,13 +180,13 @@
             {
               "id": "ph1",
               "name": "phone_e164",
-              "value": "={{ $('E 164 PII Scrub and Keyword Bypass').item.json.phone_e164 }}",
+              "value": "={{ $('Normalize Phone PII and Keywords').item.json.phone_e164 }}",
               "type": "string"
             },
             {
               "id": "oo1",
               "name": "opted_out_recorded",
-              "value": "={{ Boolean($('E 164 PII Scrub and Keyword Bypass').item.json.is_opt_out) }}",
+              "value": "={{ Boolean($('Normalize Phone PII and Keywords').item.json.is_opt_out) }}",
               "type": "boolean"
             },
             {
@@ -217,7 +217,7 @@
       "parameters": {
         "promptType": "define",
         "hasOutputParser": true,
-        "text": "={{ $('E 164 PII Scrub and Keyword Bypass').item.json.scrubbed_text }}",
+        "text": "={{ $('Normalize Phone PII and Keywords').item.json.scrubbed_text }}",
         "messages": {
           "messageValues": [
             {
@@ -310,7 +310,7 @@
             {
               "id": "ph2",
               "name": "phone_e164",
-              "value": "={{ $('E 164 PII Scrub and Keyword Bypass').item.json.phone_e164 }}",
+              "value": "={{ $('Normalize Phone PII and Keywords').item.json.phone_e164 }}",
               "type": "string"
             }
           ]
@@ -346,7 +346,7 @@
             {
               "id": "ph3",
               "name": "phone_e164",
-              "value": "={{ $('E 164 PII Scrub and Keyword Bypass').item.json.phone_e164 }}",
+              "value": "={{ $('Normalize Phone PII and Keywords').item.json.phone_e164 }}",
               "type": "string"
             }
           ]
@@ -359,14 +359,14 @@
       "main": [
         [
           {
-            "node": "E 164 PII Scrub and Keyword Bypass",
+            "node": "Normalize Phone PII and Keywords",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "E 164 PII Scrub and Keyword Bypass": {
+    "Normalize Phone PII and Keywords": {
       "main": [
         [
           {
@@ -381,14 +381,14 @@
       "main": [
         [
           {
-            "node": "Deterministic Token Bypass LLM",
+            "node": "Matched Exact Keyword",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Deterministic Token Bypass LLM": {
+    "Matched Exact Keyword": {
       "main": [
         [
           {
@@ -449,8 +449,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_WATCHDOG_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false

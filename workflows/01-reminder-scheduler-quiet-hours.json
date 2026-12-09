@@ -1,5 +1,5 @@
 {
-  "name": "S4-SW01: Reminder Scheduler, Quiet-Hours & Opt-Out Gate",
+  "name": "Studio Reminder Scheduler & Quiet Hours",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S4-SW01: Reminder Scheduler, Quiet-Hours and Opt-Out Gate\n\n### How it works\n\nBuilt for non-HIPAA appointment studio reminder scheduling, two-step cancel confirmation, and race-free Top-3 waitlist backfilling. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. 49h Calendar Fetch and Quiet-Hours Gate: Pulls 49h bookings + Postgres opt-outs and deferred queue. Consolidates back-to-back bookings and enforces DST 08:00-20:00.\n2. Meta Utility Template Send and Fallback: Sends approved Utility Template and logs to Sheets PUT. Automatic Gmail + Slack front-desk fallback on WA failure.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision appointments_state, inbound_messages, outbound_queue, waitlist_offers, patient_cooldowns, sms_opt_outs, escalation_tickets, workflow_heartbeats.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Google Calendar OAuth2, WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a cancel request 30 hours out to verify the two-step Confirm Cancel prompt, a late cancel under 24 hours, and a STOP opt-out that bypasses OpenAI.\n\n### Customization\n\n- Edit studio quiet hours (08:00 to 20:00), the 24-hour cancellation cutoff, or the 14-day inbound log retention window in the policy Code and SQL nodes.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## Studio Reminder Scheduler & Quiet Hours\n\n### How it works\n\nRuns on each 15-minute sweep from the studio orchestrator to send timely appointment reminders without waking clients outside local quiet hours. It queries Google Calendar for bookings in the next 49 hours, loads `appointments_state`, `outbound_queue`, `client_cooldowns`, and `sms_opt_outs` from PostgreSQL, and runs deterministic DST-aware quiet-hours logic (`8:00 AM` to `8:00 PM` local) plus E.164 phone normalization and back-to-back session consolidation. Eligible reminders send via Meta WhatsApp Utility Templates and log to Google Sheets; out-of-hours messages queue for the next 8:00 AM window, while WhatsApp failures fall back to email and notify the front desk.\n\n### Setup\n\n1. Attach Google Calendar, PostgreSQL, WhatsApp Business Cloud, Gmail, Slack, and Google Sheets credentials.\n2. Replace `REPLACE_WITH_CALENDAR_ID` and `REPLACE_WITH_SHEET_ID` with your studio calendar and tracking sheet IDs.\n3. Copy this workflow ID into `Run Reminder Scheduler` inside `00-studio-orchestrator.json`.\n\n### Customization\n\nModify studio timezone, quiet-hours start and end times, or multi-booking consolidation windows inside `Normalize Phones and Quiet Hours`, or update template names in `Send Meta Utility Reminder`.",
         "width": 592,
-        "height": 992
+        "height": 864
       }
     },
     {
@@ -123,7 +123,7 @@
     },
     {
       "id": "5fad3e3d-9fbf-4165-97f3-b3517a4a44ba",
-      "name": "Quiet-Hours E 164 and Consolidation",
+      "name": "Normalize Phones and Quiet Hours",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
@@ -135,7 +135,7 @@
         "language": "javaScript",
         "jsCode": "const req = $('Receive Reminder Sweep Request').first()?.json || {};\nconst tz = String(req.timezone || 'America/New_York');\nconst now = req.sweep_time_iso ? new Date(req.sweep_time_iso) : new Date();\nconst stateRow = $('Load State Queue and Opt-Outs').first()?.json || {};\nconst optOuts = new Set((stateRow.opt_outs || []).map((p) => String(p)));\nconst events = $('Fetch 49h Studio Bookings').all().map((i) => i.json || {}).filter((e) => e.id || e.appointment_id);\nconst toE164 = (raw) => {\n  const digits = String(raw || '').replace(/\\D/g, '');\n  if (!digits) return '';\n  if (digits.length === 10) return '+1' + digits;\n  return '+' + digits;\n};\nconst localHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', hour12: false }).format(now));\nconst inQuietHours = localHour < 8 || localHour >= 20;\nconst nextWindowIso = new Date(now.getTime() + ((localHour >= 20 ? (32 - localHour) : (8 - localHour)) * 3600000)).toISOString();\nconst grouped = {};\nfor (const ev of events) {\n  const phone = toE164(ev.phone_e164 || ev.extendedProperties?.private?.phone || '+15550101010');\n  const startIso = ev.start?.dateTime || ev.start_at || now.toISOString();\n  const dayKey = phone + '|' + startIso.slice(0, 10);\n  if (!grouped[dayKey]) grouped[dayKey] = { phone_e164: phone, client_name: ev.client_name || ev.summary || 'Studio Guest', appointments: [] };\n  grouped[dayKey].appointments.push({ appointment_id: ev.appointment_id || ev.id, service_type: ev.service_type || ev.summary || 'Studio Session', start_at: startIso });\n}\nconst out = [];\nfor (const g of Object.values(grouped)) {\n  if (!g.phone_e164 || optOuts.has(g.phone_e164)) {\n    out.push({ json: { ...g, route_action: 'OPTED_OUT_SKIP', consolidated_count: g.appointments.length } });\n  } else if (inQuietHours) {\n    out.push({ json: { ...g, route_action: 'DEFER_QUIET_HOURS', deferred_until: nextWindowIso, consolidated_count: g.appointments.length } });\n  } else {\n    out.push({ json: { ...g, route_action: 'SEND_NOW', consolidated_count: g.appointments.length } });\n  }\n}\nreturn out.length ? out : [{ json: { route_action: 'OPTED_OUT_SKIP', consolidated_count: 0 } }];"
       },
-      "notes": "Why Code: Enforces DST-aware 08:00-20:00 local quiet hours, E.164 phone normalization, sms_opt_outs & 24h manual_pause_until gating, and back-to-back same-day booking consolidation."
+      "notes": "Enforces DST-aware 08:00-20:00 local quiet hours, E.164 phone normalization, sms_opt_outs & 24h manual_pause_until gating, and back-to-back same-day booking consolidation."
     },
     {
       "id": "4cbb7520-28ed-45ca-adde-bb9f17bd09ba",
@@ -218,7 +218,7 @@
       "parameters": {
         "resource": "message",
         "operation": "sendTemplate",
-        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "phoneNumberId": "REPLACE_WITH_STUDIO_WA_PHONE_ID",
         "recipientPhoneNumber": "={{ $json.phone_e164 }}",
         "template": "studio_booking_reminder_v1|en_US"
       },
@@ -229,7 +229,7 @@
     },
     {
       "id": "cf3843e8-ac8a-4662-a970-270a3e0f423b",
-      "name": "Sync Studio Reminder Log PUT",
+      "name": "Log Reminder to Google Sheets",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
@@ -238,12 +238,12 @@
       ],
       "parameters": {
         "method": "PUT",
-        "url": "https://sheets.googleapis.com/v4/spreadsheets/SANDBOX_STUDIO_SHEET/values/Reminders!A2:E2?valueInputOption=USER_ENTERED",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/REPLACE_WITH_STUDIO_SHEET/values/Reminders!A2:E2?valueInputOption=USER_ENTERED",
         "authentication": "none",
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ values: [[$('Quiet-Hours E 164 and Consolidation').item.json.phone_e164, 'SENT', $('Quiet-Hours E 164 and Consolidation').item.json.consolidated_count]] }) }}",
+        "jsonBody": "={{ JSON.stringify({ values: [[$('Normalize Phones and Quiet Hours').item.json.phone_e164, 'SENT', $('Normalize Phones and Quiet Hours').item.json.consolidated_count]] }) }}",
         "options": {
           "timeout": 15000
         }
@@ -265,10 +265,10 @@
         "resource": "message",
         "operation": "send",
         "authentication": "oAuth2",
-        "sendTo": "guest-fallback@studio-sandbox.local",
+        "sendTo": "client@example.com",
         "subject": "Upcoming Studio Appointment Reminder",
         "emailType": "text",
-        "message": "=Hi {{ $('Quiet-Hours E 164 and Consolidation').item.json.client_name }}, friendly reminder of your upcoming studio booking(s). Reply CONFIRM or CANCEL."
+        "message": "=Hi {{ $('Normalize Phones and Quiet Hours').item.json.client_name }}, friendly reminder of your upcoming studio booking(s). Reply CONFIRM or CANCEL."
       },
       "retryOnFail": true,
       "maxTries": 2,
@@ -294,7 +294,7 @@
           "value": "#studio-frontdesk"
         },
         "messageType": "text",
-        "text": "=WhatsApp template send failed for {{ $('Quiet-Hours E 164 and Consolidation').item.json.phone_e164 }}; email fallback sent."
+        "text": "=WhatsApp template send failed for {{ $('Normalize Phones and Quiet Hours').item.json.phone_e164 }}; email fallback sent."
       },
       "retryOnFail": true,
       "maxTries": 2,
@@ -302,7 +302,7 @@
     },
     {
       "id": "da2ffd37-422d-45fe-86cb-08812e566a46",
-      "name": "Defer to Next 08 00 Local",
+      "name": "Queue for Next 8 AM Window",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
@@ -359,14 +359,14 @@
       "main": [
         [
           {
-            "node": "Quiet-Hours E 164 and Consolidation",
+            "node": "Normalize Phones and Quiet Hours",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Quiet-Hours E 164 and Consolidation": {
+    "Normalize Phones and Quiet Hours": {
       "main": [
         [
           {
@@ -388,7 +388,7 @@
         ],
         [
           {
-            "node": "Defer to Next 08 00 Local",
+            "node": "Queue for Next 8 AM Window",
             "type": "main",
             "index": 0
           }
@@ -406,7 +406,7 @@
       "main": [
         [
           {
-            "node": "Sync Studio Reminder Log PUT",
+            "node": "Log Reminder to Google Sheets",
             "type": "main",
             "index": 0
           }
@@ -434,8 +434,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_WATCHDOG_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false

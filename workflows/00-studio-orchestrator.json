@@ -1,5 +1,5 @@
 {
-  "name": "S4-MW00: Studio No-Show Orchestrator",
+  "name": "Studio Appointment & Waitlist Orchestrator",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S4-MW00: Studio No-Show Orchestrator\n\n### How it works\n\nBuilt for non-HIPAA appointment studio reminder scheduling, two-step cancel confirmation, and race-free Top-3 waitlist backfilling. This workflow isolates AI parsing from deterministic math, locks, and external writes.\n\n1. 1. Multi-Trigger Ingestion and Instant 200 OK.\n2. 2. Reminder Gate and Heartbeat (SW01).\n3. 3. Reply Classifier, 24h Policy and Backfill (SW02 to SW03 to SW04).\n4. 4. Front-Desk Resolution (SW04) and Nightly 14d Purge.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL for appointments_state, inbound_messages, outbound_queue, waitlist_offers, patient_cooldowns, sms_opt_outs, escalation_tickets, workflow_heartbeats.\n2. Import SW01 through SW05 first, bind sub-workflow IDs, and set SW05 as Error Workflow.\n3. Bind PostgreSQL, Google Calendar OAuth2, WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials and keep inactive while testing.\n4. Pin a cancel request 30 hours out to verify the two-step Confirm Cancel prompt, a late cancel under 24 hours, and a STOP opt-out that bypasses OpenAI.\n\n### Customization\n\n- Edit studio quiet hours (08:00 to 20:00), the 24-hour cancellation cutoff, or the 14-day inbound log retention window in the policy Code and SQL nodes.",
+        "content": "## Studio Appointment & Waitlist Orchestrator\n\n### How it works\n\nCoordinates all scheduled sweeps and live webhooks for a non-HIPAA appointment studio: a 15-minute reminder sweep, a 2:00 AM nightly purge of 14-day message logs, an inbound client reply webhook (`POST /webhook/studio-inbound-reply`), and a front-desk Slack action webhook (`POST /webhook/studio-slack-action`). Both webhooks verify raw-body HMAC signatures and return `200 OK` immediately. Reminder sweeps invoke workflow `01` and record the `studio_reminder_sweep` heartbeat in PostgreSQL. Client replies flow through workflow `02` for deduplication and intent classification, then workflow `03` for cancellation policy and waitlist backfill, escalating exceptions to workflow `04`.\n\n### Setup\n\n1. Apply `sql/schema.sql` to PostgreSQL to create `appointments_state`, `inbound_messages`, `outbound_queue`, `waitlist_offers`, `client_cooldowns`, `sms_opt_outs`, `escalation_tickets`, and `workflow_heartbeats`.\n2. Import workflows `01` through `05`, wire their real n8n IDs into the five Execute Sub-Workflow nodes, and attach workflow `05` as Error Workflow.\n3. Attach PostgreSQL and webhook HMAC credentials; keep inactive until test payloads pass.\n\n### Customization\n\nAdjust the 15-minute sweep cadence in `Run 15-Min Reminder Sweep`, change the 14-day retention window in `Purge 14-Day Message Logs`, or edit escalation trigger rules in `Needs Front-Desk Escalation`.",
         "width": 592,
-        "height": 864
+        "height": 928
       }
     },
     {
@@ -43,7 +43,7 @@
         0
       ],
       "parameters": {
-        "content": "## 2. Reminder Gate and Heartbeat (SW01)\n\n49h calendar sweep, DST quiet hours and opt-out enforcement. Updates workflow_heartbeats for 30m watchdog.",
+        "content": "## 2. Reminder Gate and Heartbeat\n\n49h calendar sweep, DST quiet hours and opt-out enforcement. Updates workflow_heartbeats for 30m watchdog.",
         "width": 480,
         "height": 1056,
         "color": 7
@@ -59,7 +59,7 @@
         0
       ],
       "parameters": {
-        "content": "## 3. Reply Classifier, 24h Policy and Backfill (SW02 to SW03 to SW04)\n\nDeterministic STOP/Confirm Cancel/CLAIM bypass + AI free-text classifier. Enforces two-step cancel, Top-3 waitlist and escalates <24h cancels.",
+        "content": "## 3. Reply Classifier, 24h Policy and Backfill\n\nDeterministic STOP/Confirm Cancel/CLAIM bypass + AI free-text classifier. Enforces two-step cancel, Top-3 waitlist and escalates <24h cancels.",
         "width": 992,
         "height": 1056,
         "color": 7
@@ -75,7 +75,7 @@
         1136
       ],
       "parameters": {
-        "content": "## 4. Front-Desk Resolution (SW04) and Nightly 14d Purge\n\nHandles Slack resolutions atomically and purges >14d logs nightly.",
+        "content": "## 4. Front-Desk Resolution and Nightly 14d Purge\n\nHandles Slack resolutions atomically and purges >14d logs nightly.",
         "width": 480,
         "height": 832,
         "color": 7
@@ -83,7 +83,7 @@
     },
     {
       "id": "c4227cea-f30e-50ff-b07a-249678538784",
-      "name": "Critical Guardrail Note",
+      "name": "Critical Guardrail",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
@@ -91,9 +91,9 @@
         -208
       ],
       "parameters": {
-        "content": "### Critical Guardrail\n\nKeep `Route Studio Event Type` active and verified before enabling production triggers so unverified payloads or duplicate mutations never execute.",
-        "width": 400,
-        "height": 144,
+        "content": "## Critical Guardrail\n\nKeep `Run Cancellation and Waitlist Policy` enforcing the two-step cancel confirmation and 24-hour cutoff so accidental replies never release booked slots.",
+        "width": 432,
+        "height": 160,
         "color": 3
       }
     },
@@ -272,7 +272,7 @@
     },
     {
       "id": "c57407fa-b551-42aa-9476-d97aace3fa84",
-      "name": "Nightly 14d Purge 02 00",
+      "name": "Nightly 2 AM Log Purge",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.4,
       "position": [
@@ -512,7 +512,7 @@
     },
     {
       "id": "1c144354-77aa-4c1f-92b5-c26d339378aa",
-      "name": "Run Reminder Gate SW01",
+      "name": "Run Reminder Scheduler",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -524,7 +524,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S4_SW01_WORKFLOW_ID"
+          "value": "REPLACE_WITH_REMINDER_SCHEDULER_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -567,7 +567,7 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO workflow_heartbeats (service_name, last_ok_at, status) VALUES ('s4_studio_noshow', NOW(), 'OK') ON CONFLICT (service_name) DO UPDATE SET last_ok_at = NOW(), status = 'OK';",
+        "query": "INSERT INTO workflow_heartbeats (service_name, last_ok_at, status) VALUES ('studio_reminder_sweep', NOW(), 'OK') ON CONFLICT (service_name) DO UPDATE SET last_ok_at = NOW(), status = 'OK';",
         "options": {
           "queryReplacement": ""
         }
@@ -578,7 +578,7 @@
     },
     {
       "id": "cc936fe1-e347-4f49-8251-7ffb9a9e4386",
-      "name": "Classify Inbound Reply SW02",
+      "name": "Classify Inbound Reply",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -590,7 +590,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S4_SW02_WORKFLOW_ID"
+          "value": "REPLACE_WITH_REPLY_CLASSIFIER_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -644,7 +644,7 @@
     },
     {
       "id": "0b1782e3-8f81-4ff9-99b5-5d384aaf1815",
-      "name": "Run 24h Policy and Backfill SW03",
+      "name": "Run Cancellation and Waitlist Policy",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -656,7 +656,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S4_SW03_WORKFLOW_ID"
+          "value": "REPLACE_WITH_WAITLIST_BACKFILL_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -803,7 +803,7 @@
     },
     {
       "id": "d052ebfa-b6fd-4757-8d5c-604eba03640d",
-      "name": "Escalate to Front Desk SW04",
+      "name": "Create Front-Desk Escalation",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -815,7 +815,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S4_SW04_WORKFLOW_ID"
+          "value": "REPLACE_WITH_ESCALATION_HANDLER_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -949,7 +949,7 @@
     },
     {
       "id": "88eba54e-c554-4533-b293-38113202f65f",
-      "name": "Handle Slack Resolution SW04",
+      "name": "Handle Front-Desk Slack Action",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -961,7 +961,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S4_SW04_WORKFLOW_ID"
+          "value": "REPLACE_WITH_ESCALATION_HANDLER_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -1152,21 +1152,21 @@
       "main": [
         [
           {
-            "node": "Run Reminder Gate SW01",
+            "node": "Run Reminder Scheduler",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Classify Inbound Reply SW02",
+            "node": "Classify Inbound Reply",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Handle Slack Resolution SW04",
+            "node": "Handle Front-Desk Slack Action",
             "type": "main",
             "index": 0
           }
@@ -1187,7 +1187,7 @@
         ]
       ]
     },
-    "Nightly 14d Purge 02 00": {
+    "Nightly 2 AM Log Purge": {
       "main": [
         [
           {
@@ -1297,7 +1297,7 @@
         ]
       ]
     },
-    "Run Reminder Gate SW01": {
+    "Run Reminder Scheduler": {
       "main": [
         [
           {
@@ -1308,18 +1308,18 @@
         ]
       ]
     },
-    "Classify Inbound Reply SW02": {
+    "Classify Inbound Reply": {
       "main": [
         [
           {
-            "node": "Run 24h Policy and Backfill SW03",
+            "node": "Run Cancellation and Waitlist Policy",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Run 24h Policy and Backfill SW03": {
+    "Run Cancellation and Waitlist Policy": {
       "main": [
         [
           {
@@ -1334,7 +1334,7 @@
       "main": [
         [
           {
-            "node": "Escalate to Front Desk SW04",
+            "node": "Create Front-Desk Escalation",
             "type": "main",
             "index": 0
           }
@@ -1344,8 +1344,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_WATCHDOG_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false

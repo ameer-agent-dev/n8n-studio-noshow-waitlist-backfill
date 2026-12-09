@@ -1,5 +1,5 @@
 {
-  "name": "S4-SW04: Front-Desk Escalation & Approval Handler",
+  "name": "Front-Desk Escalation & Slack Approvals",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S4-SW04: Front-Desk Escalation and Approval Handler\n\n### How it works\n\nBuilt for non-HIPAA appointment studio reminder scheduling, two-step cancel confirmation, and race-free Top-3 waitlist backfilling. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Create Escalation Ticket and 24h Manual Pause: Opens ticket in Postgres and pauses auto-reminders 24h. Posts Slack Block Kit card with Gmail fallback.\n2. Atomic Front-Desk Resolution and Waitlist Handoff: Locks OPEN to RESOLVED atomically to prevent double clicks. Triggers SW03 waitlist backfill or sends client WA + updates Slack.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision appointments_state, inbound_messages, outbound_queue, waitlist_offers, patient_cooldowns, sms_opt_outs, escalation_tickets, workflow_heartbeats.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Google Calendar OAuth2, WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a cancel request 30 hours out to verify the two-step Confirm Cancel prompt, a late cancel under 24 hours, and a STOP opt-out that bypasses OpenAI.\n\n### Customization\n\n- Edit studio quiet hours (08:00 to 20:00), the 24-hour cancellation cutoff, or the 14-day inbound log retention window in the policy Code and SQL nodes.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## Front-Desk Escalation & Slack Approvals\n\n### How it works\n\nManages human handoffs for late cancellations under 24 hours, running-late messages, service questions, and ambiguous replies using two modes (`create_escalation` and `handle_action`). Creating an escalation writes a ticket to `escalation_tickets`, sets a 24-hour `manual_pause_until` lock so automation does not talk over staff, and posts a Slack Block Kit card with a 30-minute email fallback. When staff click an action in Slack, PostgreSQL acquires an atomic ticket resolution lock, either releases the slot into `03-cancellation-policy-waitlist-backfill.json` or sends the approved client reply via WhatsApp, and updates the Slack card.\n\n### Setup\n\n1. Attach PostgreSQL, Slack, Gmail, and WhatsApp Business Cloud credentials.\n2. Paste the real ID of `03-cancellation-policy-waitlist-backfill.json` into `Trigger Waitlist Backfill`.\n3. Copy this workflow ID into `Create Front-Desk Escalation` and `Handle Front-Desk Slack Action` inside `00-studio-orchestrator.json`.\n\n### Customization\n\nChange the 24-hour manual pause duration in `Create Ticket and 24h Manual Pause`, customize Slack escalation buttons in `Post Front-Desk Escalation Card`, or adjust fallback recipients in `Send 30m Escalation Email Fallback`.",
         "width": 592,
-        "height": 992
+        "height": 864
       }
     },
     {
@@ -43,7 +43,7 @@
         0
       ],
       "parameters": {
-        "content": "## 2. Atomic Front-Desk Resolution and Waitlist Handoff\n\nLocks OPEN to RESOLVED atomically to prevent double clicks. Triggers SW03 waitlist backfill or sends client WA + updates Slack.",
+        "content": "## 2. Atomic Front-Desk Resolution and Waitlist Handoff\n\nLocks OPEN to RESOLVED atomically to prevent double clicks. Triggers waitlist backfill or sends client WhatsApp + updates Slack.",
         "width": 992,
         "height": 608,
         "color": 7
@@ -205,7 +205,7 @@
     },
     {
       "id": "5f3578ec-9c13-4a58-a4fc-87453d1e0031",
-      "name": "POST Front-Desk Escalation Card",
+      "name": "Post Front-Desk Escalation Card",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
@@ -243,7 +243,7 @@
         "resource": "message",
         "operation": "send",
         "authentication": "oAuth2",
-        "sendTo": "frontdesk@studio-sandbox.local",
+        "sendTo": "frontdesk@yourstudio.com",
         "subject": "=Studio Front-Desk Escalation: {{ $('Receive Escalation or Action').item.json.ticket_id }}",
         "emailType": "text",
         "message": "=Ticket {{ $('Receive Escalation or Action').item.json.ticket_id }} ({{ $('Receive Escalation or Action').item.json.reason }}): {{ $('Receive Escalation or Action').item.json.summary_text }}"
@@ -306,7 +306,7 @@
     },
     {
       "id": "7ecfa5d1-8360-4135-a2dc-6a0032530bb5",
-      "name": "Trigger Waitlist Backfill SW03",
+      "name": "Trigger Waitlist Backfill",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
@@ -318,7 +318,7 @@
         "workflowId": {
           "__rl": true,
           "mode": "id",
-          "value": "REPLACE_WITH_S4_SW03_WORKFLOW_ID"
+          "value": "REPLACE_WITH_WAITLIST_BACKFILL_WORKFLOW_ID"
         },
         "mode": "once",
         "workflowInputs": {
@@ -463,10 +463,10 @@
       "parameters": {
         "resource": "message",
         "operation": "send",
-        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "phoneNumberId": "REPLACE_WITH_STUDIO_WA_PHONE_ID",
         "recipientPhoneNumber": "={{ $('Atomic Ticket Resolution Lock').item.json.phone_e164 }}",
         "messageType": "text",
-        "textBody": "Thanks for letting us know\u2014our studio front desk has updated your appointment."
+        "textBody": "Thanks for letting us know—our studio front desk has updated your appointment."
       },
       "retryOnFail": true,
       "maxTries": 2,
@@ -485,7 +485,7 @@
     },
     {
       "id": "e51638b1-1bb3-5928-bec5-950cc3a8f3e8",
-      "name": "Complete Delivery Step",
+      "name": "End Watchdog Flow",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
@@ -536,18 +536,18 @@
       "main": [
         [
           {
-            "node": "POST Front-Desk Escalation Card",
+            "node": "Post Front-Desk Escalation Card",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "POST Front-Desk Escalation Card": {
+    "Post Front-Desk Escalation Card": {
       "main": [
         [
           {
-            "node": "Complete Delivery Step",
+            "node": "End Watchdog Flow",
             "type": "main",
             "index": 0
           }
@@ -576,7 +576,7 @@
       "main": [
         [
           {
-            "node": "Trigger Waitlist Backfill SW03",
+            "node": "Trigger Waitlist Backfill",
             "type": "main",
             "index": 0
           }
@@ -590,7 +590,7 @@
         ]
       ]
     },
-    "Trigger Waitlist Backfill SW03": {
+    "Trigger Waitlist Backfill": {
       "main": [
         [
           {
@@ -615,8 +615,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_WATCHDOG_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false

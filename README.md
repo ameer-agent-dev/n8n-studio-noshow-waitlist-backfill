@@ -1,84 +1,70 @@
-# Appointment Studio (Non-HIPAA) No-Show Prevention & Waitlist Backfill Loop (n8n + Postgres)
+# Appointment Studio No-Show Prevention & Waitlist Backfill (n8n)
 
-Automates appointment reminders, two-step cancellation confirmation, and race-free Top-3 waitlist backfilling for a non-HIPAA 2-practitioner studio (Pilates, salon, or massage; 80–110 bookings/week) using Google Calendar, WhatsApp Business Cloud, Slack, Gmail, Google Sheets, and PostgreSQL. Keeps AI limited to classifying stripped free-text replies while deterministic JavaScript and Postgres enforce DST quiet hours (`08:00–20:00`), `STOP` opt-outs, the 24.0-hour cancellation cutoff, FreeBusy re-checks, and atomic `WHERE claimed_by IS NULL` waitlist locks.
+Automated reminder scheduling, two-step cancellation handling, and atomic waitlist backfill built for a non-HIPAA 2-practitioner studio (Pilates, salon, or massage; 80–110 bookings/week). Connects Google Calendar, WhatsApp Business Cloud, Gmail, Slack, Google Sheets, OpenAI, and PostgreSQL to recover $8.5k–$22k/year in lost chair capacity and save 5–7 hours/week of front-desk chasing.
 
-> **Scope note:** Strictly designed for **non-HIPAA** personal-service studios (Pilates, hair/nail salons, massage). Do not deploy this pipeline for medical, dental, or clinical practices handling Protected Health Information (PHI).
+> **Scope boundary:** Designed strictly for non-HIPAA appointment studios. Do not use with medical, dental, or protected health information (PHI).
 
-## The Problem This Solves
+## Operational Problem
 
-A busy 2-practitioner studio running 80 to 110 appointments a week typically loses $28,500 to $65,000 a year in gross revenue to no-shows and late cancellations, while the front desk spends 5 to 7 hours a week texting reminders, chasing vague replies, and manually messaging waitlist clients whenever a slot opens up.
+No-shows and last-minute cancellations were draining $28.5k–$65k/year in gross studio capacity. Front-desk staff couldn't text waitlisted clients fast enough when a 4:00 PM slot opened, and ad-hoc text blasts created double-bookings when two clients replied `"I'll take it!"` within the same minute. At the same time, automated reminders without quiet-hours rules woke clients at midnight, and single-step cancel bots accidentally released appointments when clients asked ambiguous rescheduling questions.
 
-Off-the-shelf booking SaaS tools ($250–$500/month) send one-way reminders but break down on real client conversations:
-- **Accidental slot releases:** A client texts *"might need to cancel tomorrow"* and a naive bot immediately deletes their appointment.
-- **Waitlist double-booking races:** A receptionist texts five waitlist clients about a freed 2 PM slot, two reply *"I'll take it"* within 30 seconds, and both get promised the room.
-- **After-hours spam and ignored opt-outs:** Reminders fire at 10:30 PM during daylight-saving shifts, or keep messaging a client who already texted `STOP`.
-- **Mismatched backfills:** A 90-minute deep-tissue client gets offered a freed 45-minute slot with the wrong practitioner.
+## Orchestration Map
 
-This suite recovers $8,500 to $22,000/year in lost capacity by enforcing deterministic studio rules in PostgreSQL while letting clients reply naturally over WhatsApp.
+![Studio Appointment and Waitlist Orchestrator](assets/01-orchestrator-overview.png)
 
-## System Architecture
-
-![Studio No-Show Prevention and Waitlist Backfill Architecture Overview](assets/01-architecture-overview.png)
-
-| Workflow | Role | Trigger / Invocation |
+| Workflow File | Display Name | Responsibility |
 |---|---|---|
-| `MW00` — `MW00-studio-noshow-orchestrator.json` | Runs the 15-minute reminder sweep, 02:00 nightly 14-day log purge, raw-body HMAC-verified inbound reply webhook, and front-desk Slack action webhook (both responding `200 OK` immediately). | 15m Schedule + 02:00 Nightly Schedule + 2 Webhooks (`POST /webhook/studio-inbound-reply`, `POST /webhook/studio-slack-action`) |
-| `SW01` — `SW01-reminder-scheduler-quiet-hours-opt-out-gate.json` | Fetches 49-hour Google Calendar bookings, loads `appointments_state`, `outbound_queue`, `patient_cooldowns`, and `sms_opt_outs`, consolidates back-to-back sessions, enforces DST `08:00–20:00` quiet hours, sends Meta Utility Templates with Gmail + Slack fallback, and updates Sheets (`PUT values.update`). | Sub-workflow (`MW00`) |
-| `SW02` — `SW02-inbound-reply-dedupe-ai-intent-classifier.json` | Normalizes E.164 phones, scrubs PII, deduplicates `message_id` in Postgres, upserts `sms_opt_outs`, bypasses the LLM completely for deterministic keywords (`STOP`, `Confirm Cancel`, `CLAIM`, `CONFIRM`), and classifies only stripped free-text replies (`temp: 0`, 10s timeout). | Sub-workflow (`MW00`) |
-| `SW03` — `SW03-deterministic-policy-waitlist-backfill-engine.json` | Enforces the 24.0-hour cancellation cutoff, sends the two-step `"Confirm Cancel"` prompt before releasing any slot, verifies Google Calendar FreeBusy, ranks Top-3 waitlist candidates matching `(practitioner_id, service_type, duration_mins <= freed_slot_mins)`, and resolves claims with an atomic `WHERE claimed_by IS NULL` lock plus winner and runner-up notices. | Sub-workflow (`MW00` & `SW04`) |
-| `SW04` — `SW04-front-desk-escalation-approval-handler.json` | Opens `escalation_tickets` with a 24-hour `manual_pause_until` freeze on auto-reminders, posts Slack Block Kit cards with a 30-minute Gmail fallback, atomically locks resolutions (`OPEN -> RESOLVED`), and hands off approved slot releases to `SW03`. | Sub-workflow (`MW00`) |
-| `SW05` — `SW05-global-error-handler-silent-watchdog.json` | Captures errors with PII scrubbing and 60-minute SHA-256 cooldown, plus a 30-minute daytime (`08:00–20:00`) watchdog that stays silent when healthy and alerts if the 15-minute sweep heartbeat goes quiet for >35 minutes. | Error Trigger + 30m Daytime Schedule |
+| `workflows/00-studio-orchestrator.json` | Studio Appointment & Waitlist Orchestrator | Runs 15-min reminder sweeps, 2:00 AM 14-day log purge, and signed inbound reply + Slack webhooks; updates `studio_reminder_sweep` heartbeat |
+| `workflows/01-reminder-scheduler-quiet-hours.json` | Studio Reminder Scheduler & Quiet Hours | Loads 49h Google Calendar bookings, enforces DST-aware 8 AM–8 PM quiet hours, consolidates back-to-back sessions, honors `sms_opt_outs` |
+| `workflows/02-inbound-reply-classifier.json` | Inbound Reply Dedupe & Intent Classifier | Normalizes E.164 phones, deduplicates `message_id`, bypasses LLM on `STOP`/`Confirm Cancel`/`CLAIM`, classifies free-text replies (`temp: 0`) |
+| `workflows/03-cancellation-policy-waitlist-backfill.json` | Cancellation Policy & Waitlist Backfill | Enforces 24.0h cutoff, sends two-step `"Confirm Cancel"`, checks FreeBusy, pings top-3 matching waitlist clients, locks claims via `WHERE claimed_by IS NULL` |
+| `workflows/04-front-desk-escalation-handler.json` | Front-Desk Escalation & Slack Approvals | Creates `escalation_tickets` with 24h `manual_pause_until` lock, posts Slack cards with 30m email fallback, triggers backfill or approved replies |
+| `workflows/05-error-handler-sweep-watchdog.json` | Studio Error Handler & Sweep Watchdog | Enforces 60-min error cooldown and checks `studio_reminder_sweep` every 30 min (8 AM–8 PM) for >35-min silence |
 
-## Where AI Stops & Deterministic Code Takes Over
+## Guardrail Boundaries
 
-| LLM Responsibility (`SW02` Free-Text Branch Only) | Deterministic Code + PostgreSQL (`SW01`, `SW02`, `SW03`, `SW04`, `MW00`) |
+| OpenAI Classifier Scope | Deterministic JS & PostgreSQL Scope |
 |---|---|
-| Classifying stripped free-text replies into 6 fixed intents (`confirm`, `reschedule_request`, `cancel_intent`, `running_late`, `service_question`, `ambiguous`) | Bypassing the LLM entirely for `STOP`, `Confirm Cancel`, `CLAIM`, and `CONFIRM` |
-| Drafting a warm, brief reply suggestion (`temp: 0`, 10s timeout; falls back to `ambiguous` on error) | Enforcing DST-aware `08:00–20:00` quiet hours, `outbound_queue` deferral, back-to-back consolidation, and `sms_opt_outs` |
-| — | Requiring explicit two-step `"Confirm Cancel"` text before releasing any `>= 24.0h` booking, and escalating `< 24.0h` cancellations to front desk |
-| — | Filtering waitlist candidates by `(practitioner_id, service_type, duration_mins <= freed_slot_mins)` and re-checking Google Calendar FreeBusy |
-| — | Acquiring atomic `WHERE claimed_by IS NULL` claim locks, booking the winner on Calendar, sending runner-up notices, and purging >14-day message logs nightly |
+| Classifying stripped free-text replies (`confirm`, `reschedule_request`, `cancel_intent`, `running_late`, `service_question`, `ambiguous`) | Immediate LLM bypass for `STOP` (writes `sms_opt_outs`), `Confirm Cancel`, and `CLAIM` tokens |
+| Drafting warm, studio-appropriate responses for front-desk approval | DST-aware `8:00 AM–8:00 PM` quiet hours, back-to-back session consolidation, and `client_cooldowns` |
+| — | Strict 24.0-hour cancellation cutoff, two-step `"Confirm Cancel"` before slot release, and `(practitioner_id, service_type, duration_mins <= freed_slot_mins)` waitlist filtering |
+| — | Google Calendar FreeBusy re-check, atomic `WHERE claimed_by IS NULL` claim lock, runner-up notices, and nightly 14-day message purge |
 
-## Walkthrough With Workflow Overviews
+## Workflow Breakdown
 
-### 1. Inbound Reply Dedupe, Opt-Out & Deterministic Keyword Bypass (`SW02`)
+### Inbound Reply Dedupe & Intent Classifier (`02-inbound-reply-classifier.json`)
 
-![Inbound Reply Dedupe and AI Intent Classifier](assets/02-stage-intake-guardrail.png)
+![Inbound Reply Dedupe and Intent Classifier](assets/02-inbound-reply-classifier.png)
 
-Before any LLM is called, `SW02` normalizes the sender phone to E.164, scrubs PII, inserts `message_id` into `inbound_messages` (`ON CONFLICT DO NOTHING`), and checks for exact compliance or confirmation tokens. A `STOP` message immediately writes `sms_opt_outs` and exits without touching OpenAI; `Confirm Cancel` and `CLAIM` also bypass the model completely.
+Every inbound client text is normalized to E.164, deduplicated against `inbound_messages`, and checked for exact compliance keywords before any AI call happens. A `STOP` message writes directly to `sms_opt_outs` and never touches OpenAI. Free-text replies are scrubbed and classified at temperature `0` with a 10-second timeout and safe `ambiguous` fallback.
 
-### 2. Deterministic 24.0h Cutoff, Two-Step Cancel & Atomic Claim Lock (`SW03`)
+### Cancellation Policy & Waitlist Backfill (`03-cancellation-policy-waitlist-backfill.json`)
 
-![Deterministic Policy and Waitlist Backfill Engine](assets/03-stage-deterministic-engine.png)
+![Cancellation Policy and Waitlist Backfill](assets/03-waitlist-backfill-engine.png)
 
-When a client sends an initial `cancel_intent` 30 hours before their session, `SW03` does **not** release the calendar slot—it replies asking for the exact phrase `Confirm Cancel`. Only after that second confirmation (and a live Google Calendar FreeBusy check) does `SW03` open a waitlist offer and ping the Top-3 matching clients via Meta Utility Template. When replies come back, `UPDATE waitlist_offers SET claimed_by = $2, status = 'CLAIMED' WHERE offer_id = $1 AND claimed_by IS NULL RETURNING *` ensures exactly one client wins the slot while everyone else gets a polite runner-up notice.
+Clients cancelling more than 24.0 hours ahead receive a two-step `"Confirm Cancel"` prompt rather than losing their appointment on an accidental tap. Confirmed releases re-check Google Calendar FreeBusy, rank the top three matching waitlist clients, and send Meta Utility Template pings. When multiple clients reply `CLAIM`, PostgreSQL's `WHERE claimed_by IS NULL` atomic lock books exactly one winner and notifies runners-up immediately.
 
-### 3. Front-Desk Escalation & 24-Hour Manual Pause (`SW04`)
+### Front-Desk Escalation & Slack Approvals (`04-front-desk-escalation-handler.json`)
 
-![Front-Desk Escalation and Approval Handler](assets/04-stage-hitl-approval.png)
+![Front-Desk Escalation and Slack Approvals](assets/04-front-desk-escalation.png)
 
-Late cancellations (`< 24.0h`), reschedule requests, running-late messages, and ambiguous texts route to `SW04`. It opens an escalation ticket, sets a 24-hour `manual_pause_until` so automated reminders never talk over the front desk, posts an interactive Slack card (with email fallback), and hands off to `SW03` only if staff click Release to Waitlist.
+Late cancellations (<24h), running-late messages, and service questions create an escalation ticket with a 24-hour `manual_pause_until` lock so automation stays quiet while the front desk takes over. Staff resolve tickets in one click from Slack (releasing the slot to backfill or sending an approved reply), with a 30-minute email fallback if Slack goes unread.
 
-## Setup & Safe Testing (Mock Data First)
+## Setup Instructions
 
-1. **Apply the PostgreSQL schema:**
+1. **Create PostgreSQL tables:**
    ```bash
    psql "$DATABASE_URL" -f sql/schema.sql
    ```
-   Creates `appointments_state`, `inbound_messages`, `outbound_queue`, `waitlist_offers`, `patient_cooldowns`, `sms_opt_outs`, `escalation_tickets`, and `workflow_heartbeats`.
-2. **Import sub-workflows first, then `MW00`:**
-   Import `workflows/SW01-*.json` through `workflows/SW05-*.json`, note their workflow IDs, then import `workflows/MW00-*.json`.
-3. **Wire workflow IDs and Error Workflow:**
-   Replace all `REPLACE_WITH_S4_SW0X_WORKFLOW_ID` placeholders in `MW00` and `SW04` (which calls `SW03`), and attach `S4-SW05` as Error Workflow for `MW00` and `SW01`–`SW04`.
-4. **Bind credentials:**
-   Connect PostgreSQL, Google Calendar OAuth2 (use a dedicated studio calendar email ID, not `"primary"`), WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials. Leave `MW00` and `SW01`–`SW04` **inactive**.
-5. **Run safe mock-data dry runs:**
-   - **Initial `cancel_intent` 30h out:** Should send the two-step `"Confirm Cancel"` prompt and must **not** release the calendar slot yet.
-   - **Late cancel (`< 24.0h`):** Must escalate to `SW04` and apply the 24-hour manual pause.
-   - **`"STOP"` inbound message:** Must bypass the LLM completely and upsert `sms_opt_outs`.
+   Provisions `appointments_state`, `inbound_messages`, `outbound_queue`, `waitlist_offers`, `client_cooldowns`, `sms_opt_outs`, `escalation_tickets`, and `workflow_heartbeats`.
+2. **Import sub-workflows `01`–`05`, then `00`:**
+   Import `workflows/01-*.json` through `workflows/05-*.json`, wire their real n8n IDs into `workflows/00-studio-orchestrator.json` (and wire `03` into `04`), then set `05-error-handler-sweep-watchdog.json` as Error Workflow on `00`–`04`.
+3. **Configure credentials & studio IDs:**
+   Replace `REPLACE_WITH_CALENDAR_ID`, `REPLACE_WITH_SHEET_ID`, and alert emails, then bind Google Calendar, WhatsApp Business Cloud, Gmail, Slack, Google Sheets, OpenAI, SMTP, and PostgreSQL credentials.
+4. **Verify before activation:**
+   Pin sample payloads (a 30h `cancel_intent`, a <24h late cancel, and a `STOP` opt-out) with triggers inactive to verify two-step confirmation, escalation, and opt-out writes.
 
 ## Notes
 
-- Built for n8n (`executionOrder: "v1"`) and PostgreSQL 14+.
-- Strictly for non-HIPAA personal-service studios; no medical/PHI fields or retention policies are included.
-- MIT License.
+- Nightly 2:00 AM cleanup purges message logs older than 14 days automatically.
+- Exported JSONs contain zero credentials, instance metadata, or webhook IDs.

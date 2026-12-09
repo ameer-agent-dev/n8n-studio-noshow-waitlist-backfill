@@ -1,4 +1,4 @@
--- Suite 4: Appointment Studio (Non-HIPAA) No-Show Prevention & Waitlist Backfill Loop
+-- Appointment Studio (Non-HIPAA) No-Show Prevention & Waitlist Backfill Loop
 -- PostgreSQL DDL Schema (strictly non-HIPAA: Pilates/salon/massage studio only — zero medical/dental PHI)
 
 CREATE TABLE IF NOT EXISTS appointments_state (
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS waitlist_offers (
 
 CREATE INDEX IF NOT EXISTS idx_waitlist_open_slot ON waitlist_offers (slot_id, status);
 
-CREATE TABLE IF NOT EXISTS patient_cooldowns (
+CREATE TABLE IF NOT EXISTS client_cooldowns (
     phone_e164          TEXT PRIMARY KEY,
     last_waitlist_ping  TIMESTAMPTZ,
     last_reminder_at    TIMESTAMPTZ,

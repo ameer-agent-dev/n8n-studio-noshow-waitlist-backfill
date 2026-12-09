@@ -1,5 +1,5 @@
 {
-  "name": "S4-SW03: Deterministic Policy & Waitlist Backfill Engine",
+  "name": "Cancellation Policy & Waitlist Backfill",
   "active": false,
   "nodes": [
     {
@@ -12,9 +12,9 @@
         0
       ],
       "parameters": {
-        "content": "## S4-SW03: Deterministic Policy and Waitlist Backfill Engine\n\n### How it works\n\nBuilt for non-HIPAA appointment studio reminder scheduling, two-step cancel confirmation, and race-free Top-3 waitlist backfilling. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. 24.0h Cutoff and Top-3 Waitlist Policy Engine: Enforces two-step Confirm Cancel and <24h escalation. Matches (practitioner_id, service_type, duration <= freed_slot_mins).\n2. Two-Step Cancel Prompt and FreeBusy Waitlist Backfill: Never auto-releases on initial cancel_intent. Verifies FreeBusy before pinging Top-3 via Utility Template.\n3. Atomic Claim Lock (claimed_by IS NULL) and Confirmations: Prevents double-booking race conditions on waitlist claims. Books winner on Calendar and sends runner-up notices.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision appointments_state, inbound_messages, outbound_queue, waitlist_offers, patient_cooldowns, sms_opt_outs, escalation_tickets, workflow_heartbeats.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Google Calendar OAuth2, WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a cancel request 30 hours out to verify the two-step Confirm Cancel prompt, a late cancel under 24 hours, and a STOP opt-out that bypasses OpenAI.\n\n### Customization\n\n- Edit studio quiet hours (08:00 to 20:00), the 24-hour cancellation cutoff, or the 14-day inbound log retention window in the policy Code and SQL nodes.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "content": "## Cancellation Policy & Waitlist Backfill\n\n### How it works\n\nEnforces the studio's 24.0-hour cancellation cutoff, two-step cancellation confirmation, and race-free waitlist backfill. Clients requesting cancellation more than 24 hours out first receive a two-step `\"Confirm Cancel\"` prompt rather than immediately losing their slot. Once confirmed, the workflow verifies practitioner availability via Google Calendar FreeBusy, ranks the top three matching waitlist clients (`practitioner_id`, `service_type`, `duration_mins <= freed_slot_mins`), opens `waitlist_offers`, and sends WhatsApp Utility pings. Inbound claims run an atomic `WHERE claimed_by IS NULL` PostgreSQL lock so only the first responder books the slot while runners-up receive a polite notice.\n\n### Setup\n\n1. Attach Google Calendar, PostgreSQL, WhatsApp Business Cloud, and Google Sheets credentials.\n2. Replace `REPLACE_WITH_CALENDAR_ID` and `REPLACE_WITH_SHEET_ID` with live studio IDs.\n3. Copy this workflow ID into `Run Cancellation and Waitlist Policy` in `00-studio-orchestrator.json` and `Trigger Waitlist Backfill` in `04-front-desk-escalation-handler.json`.\n\n### Customization\n\nAdjust the 24.0-hour cancellation threshold or top-three waitlist ranking criteria inside `Run 24h Cutoff and Top-3 Waitlist`, or customize client message templates in `Send Winner and Runner-Up Notices`.",
         "width": 592,
-        "height": 1056
+        "height": 912
       }
     },
     {
@@ -136,7 +136,7 @@
         "language": "javaScript",
         "jsCode": "const req = $input.first()?.json || {};\nconst intent = String(req.intent || 'ambiguous');\nconst nowMs = req.now_iso ? Date.parse(req.now_iso) : Date.now();\nconst startMs = req.start_at_iso ? Date.parse(req.start_at_iso) : (nowMs + 36 * 3600000);\nconst hoursUntilSlot = Number(((startMs - nowMs) / 3600000).toFixed(2));\nconst freedMins = Number(req.duration_mins || 60);\nconst candidates = Array.isArray(req.waitlist_candidates) ? req.waitlist_candidates : [];\n\nconst eligibleTop3 = candidates\n  .filter((c) =>\n    String(c.practitioner_id || '') === String(req.practitioner_id || '') &&\n    String(c.service_type || '') === String(req.service_type || '') &&\n    Number(c.duration_mins || 999) <= freedMins &&\n    !c.opted_out &&\n    !c.on_cooldown\n  )\n  .sort((a, b) => Number(a.priority_rank || 99) - Number(b.priority_rank || 99))\n  .slice(0, 3);\n\nlet decision = 'ESCALATE_FRONT_DESK';\nif (intent === 'confirm') {\n  decision = 'MARK_CONFIRMED';\n} else if (intent === 'cancel_intent') {\n  decision = hoursUntilSlot >= 24.0 ? 'REQUEST_CONFIRM_CANCEL' : 'ESCALATE_LATE_CANCEL';\n} else if (intent === 'confirm_cancel') {\n  decision = hoursUntilSlot >= 24.0 ? 'RELEASE_AND_BACKFILL' : 'ESCALATE_LATE_CANCEL';\n} else if (intent === 'claim_waitlist') {\n  decision = 'CLAIM_WAITLIST_SLOT';\n} else if (intent === 'opt_out') {\n  decision = 'OPT_OUT_COMPLETE';\n}\n\nreturn [{\n  json: {\n    intent,\n    decision,\n    hours_until_slot: hoursUntilSlot,\n    late_cancel_blocked: hoursUntilSlot < 24.0 && (intent === 'cancel_intent' || intent === 'confirm_cancel'),\n    auto_release_blocked: intent === 'cancel_intent' && hoursUntilSlot >= 24.0,\n    phone_e164: req.phone_e164 || '',\n    appointment_id: req.appointment_id || '',\n    practitioner_id: req.practitioner_id || '',\n    service_type: req.service_type || '',\n    freed_slot_mins: freedMins,\n    start_at_iso: req.start_at_iso || '',\n    offer_id: req.offer_id || ('OFFER-' + String(req.appointment_id || 'SLOT')),\n    top3_waitlist: eligibleTop3,\n  },\n}];"
       },
-      "notes": "Why Code: Deterministic 24.0-hour cancellation cutoff, two-step Confirm Cancel enforcement (never auto-releases on initial cancel_intent), and strict (practitioner_id, service_type, duration_mins <= freed_slot_mins) Top-3 waitlist ranking."
+      "notes": "Deterministic 24.0-hour cancellation cutoff, two-step Confirm Cancel enforcement (never auto-releases on initial cancel_intent), and strict (practitioner_id, service_type, duration_mins <= freed_slot_mins) Top-3 waitlist ranking."
     },
     {
       "id": "434d7269-fa0e-4cc9-98f9-9242e26cc1ad",
@@ -267,7 +267,7 @@
       "parameters": {
         "resource": "message",
         "operation": "send",
-        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "phoneNumberId": "REPLACE_WITH_STUDIO_WA_PHONE_ID",
         "recipientPhoneNumber": "={{ $json.phone_e164 }}",
         "messageType": "text",
         "textBody": "To release your appointment (outside the 24-hour window), please reply with exact text: Confirm Cancel"
@@ -332,7 +332,7 @@
       "parameters": {
         "resource": "message",
         "operation": "sendTemplate",
-        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "phoneNumberId": "REPLACE_WITH_STUDIO_WA_PHONE_ID",
         "recipientPhoneNumber": "={{ $('Run 24h Cutoff and Top-3 Waitlist').item.json.top3_waitlist?.[0]?.phone_e164 || '+15550109999' }}",
         "template": "studio_waitlist_slot_open_v1|en_US"
       },
@@ -342,7 +342,7 @@
     },
     {
       "id": "41fb908d-9749-4b4e-ace2-a9da698f8898",
-      "name": "Log Waitlist Backfill PUT",
+      "name": "Log Waitlist Offer to Google Sheets",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
@@ -351,7 +351,7 @@
       ],
       "parameters": {
         "method": "PUT",
-        "url": "https://sheets.googleapis.com/v4/spreadsheets/SANDBOX_STUDIO_SHEET/values/Waitlist!A2:E2?valueInputOption=USER_ENTERED",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/REPLACE_WITH_STUDIO_SHEET/values/Waitlist!A2:E2?valueInputOption=USER_ENTERED",
         "authentication": "none",
         "sendBody": true,
         "contentType": "json",
@@ -367,7 +367,7 @@
     },
     {
       "id": "9044075d-104f-48a5-8674-ea4dc67c46fd",
-      "name": "Atomic Claim Lock IS NULL",
+      "name": "Acquire Atomic Waitlist Claim Lock",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
@@ -457,8 +457,8 @@
       "parameters": {
         "resource": "message",
         "operation": "send",
-        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
-        "recipientPhoneNumber": "={{ $('Atomic Claim Lock IS NULL').item.json.claimed_by }}",
+        "phoneNumberId": "REPLACE_WITH_STUDIO_WA_PHONE_ID",
+        "recipientPhoneNumber": "={{ $('Acquire Atomic Waitlist Claim Lock').item.json.claimed_by }}",
         "messageType": "text",
         "textBody": "Confirmed! You claimed the open studio slot. Runner-ups have been notified the spot is filled."
       },
@@ -478,10 +478,10 @@
       "parameters": {
         "resource": "message",
         "operation": "send",
-        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "phoneNumberId": "REPLACE_WITH_STUDIO_WA_PHONE_ID",
         "recipientPhoneNumber": "={{ $('Run 24h Cutoff and Top-3 Waitlist').item.json.phone_e164 }}",
         "messageType": "text",
-        "textBody": "Thanks for replying! That open studio slot was just claimed\u2014you remain near the top of our waitlist."
+        "textBody": "Thanks for replying! That open studio slot was just claimed—you remain near the top of our waitlist."
       },
       "retryOnFail": true,
       "maxTries": 2,
@@ -560,7 +560,7 @@
         ],
         [
           {
-            "node": "Atomic Claim Lock IS NULL",
+            "node": "Acquire Atomic Waitlist Claim Lock",
             "type": "main",
             "index": 0
           }
@@ -607,14 +607,14 @@
       "main": [
         [
           {
-            "node": "Log Waitlist Backfill PUT",
+            "node": "Log Waitlist Offer to Google Sheets",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Atomic Claim Lock IS NULL": {
+    "Acquire Atomic Waitlist Claim Lock": {
       "main": [
         [
           {
@@ -657,8 +657,7 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
-    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+    "errorWorkflow": "REPLACE_WITH_ERROR_WATCHDOG_WORKFLOW_ID"
   },
   "meta": {
     "templateCredsSetupCompleted": false
