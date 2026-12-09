@@ -39,7 +39,7 @@ This suite recovers $8,500 to $22,000/year in lost capacity by enforcing determi
 | — | Filtering waitlist candidates by `(practitioner_id, service_type, duration_mins <= freed_slot_mins)` and re-checking Google Calendar FreeBusy |
 | — | Acquiring atomic `WHERE claimed_by IS NULL` claim locks, booking the winner on Calendar, sending runner-up notices, and purging >14-day message logs nightly |
 
-## Walkthrough With Stage Screenshots
+## Walkthrough With Workflow Overviews
 
 ### 1. Inbound Reply Dedupe, Opt-Out & Deterministic Keyword Bypass (`SW02`)
 
