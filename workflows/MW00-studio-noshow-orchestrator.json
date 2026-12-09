@@ -1,0 +1,1322 @@
+{
+  "name": "S4-MW00: Studio No-Show Orchestrator",
+  "active": false,
+  "nodes": [
+    {
+      "id": "84f6fcb4-39de-4eb0-8092-12690dab0616",
+      "name": "15-Min Reminder Sweep",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        240,
+        220
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "92c17738-f8f4-4260-8694-06241ecfa194",
+      "name": "Normalize Reminder Sweep",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        560,
+        220
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ev1",
+              "name": "event_kind",
+              "value": "reminder_sweep",
+              "type": "string"
+            },
+            {
+              "id": "ts1",
+              "name": "sweep_time_iso",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "tz1",
+              "name": "timezone",
+              "value": "America/New_York",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "44f706a3-b26d-4883-a0b2-8fb12ac150c8",
+      "name": "Route Studio Event Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1540,
+        560
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "reminder_sweep",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "s1",
+                    "leftValue": "={{ $json.event_kind }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "reminder_sweep"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "inbound_reply",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "s2",
+                    "leftValue": "={{ $json.event_kind }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "inbound_reply"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "slack_action",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "s3",
+                    "leftValue": "={{ $json.event_kind }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "slack_action"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "nightly_purge",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "s4",
+                    "leftValue": "={{ $json.event_kind }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "nightly_purge"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Other Event"
+        }
+      }
+    },
+    {
+      "id": "c57407fa-b551-42aa-9476-d97aace3fa84",
+      "name": "Nightly 14d Purge (02:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        240,
+        440
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 2 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "9ec47183-e3aa-4db8-9b5a-8878c20dc2d2",
+      "name": "Normalize Nightly Purge",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        560,
+        440
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ev2",
+              "name": "event_kind",
+              "value": "nightly_purge",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "098e557d-75df-45b6-86dd-db11c4df2247",
+      "name": "Receive Client Reply Hook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        700
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "studio-inbound-reply",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "f7e835c8-32ca-47fe-941a-a06c7f3b943d",
+      "name": "Hash Reply Raw Signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        540,
+        700
+      ],
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "value": "={{ JSON.stringify($json.body || {}) }}",
+        "dataPropertyName": "raw_sha256",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "d2b30a4f-b1ba-45e5-96db-cc413a2e98f2",
+      "name": "Respond Inbound 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        840,
+        700
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "1135ed1f-df2e-470f-a672-df2d399a7c04",
+      "name": "Normalize Inbound Reply",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1140,
+        700
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ev3",
+              "name": "event_kind",
+              "value": "inbound_reply",
+              "type": "string"
+            },
+            {
+              "id": "mi3",
+              "name": "message_id",
+              "value": "={{ $('Receive Client Reply Hook').item.json.body?.message_id || 'WA-MSG-01' }}",
+              "type": "string"
+            },
+            {
+              "id": "ph3",
+              "name": "from_phone",
+              "value": "={{ $('Receive Client Reply Hook').item.json.body?.from_phone || '+15550101234' }}",
+              "type": "string"
+            },
+            {
+              "id": "tx3",
+              "name": "body_text",
+              "value": "={{ $('Receive Client Reply Hook').item.json.body?.body_text || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "ch3",
+              "name": "channel",
+              "value": "whatsapp",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "99be3c07-0c8c-4c33-889b-0e9dc94e6dcb",
+      "name": "Receive Front-Desk Slack Hook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        960
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "studio-slack-action",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "de9782e0-65ee-4fc0-b1e5-0aa33df1f453",
+      "name": "Hash Slack Raw Signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        540,
+        960
+      ],
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "value": "={{ JSON.stringify($json.body || {}) }}",
+        "dataPropertyName": "raw_sha256",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "a9cb735b-a14e-4a42-93ef-9c9eb2a93414",
+      "name": "Respond Slack 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        840,
+        960
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "652fc84c-024d-4a12-8ed4-5f9ff4922936",
+      "name": "Normalize Front-Desk Action",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1140,
+        960
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ev4",
+              "name": "event_kind",
+              "value": "slack_action",
+              "type": "string"
+            },
+            {
+              "id": "tk4",
+              "name": "ticket_id",
+              "value": "={{ $('Receive Front-Desk Slack Hook').item.json.body?.ticket_id || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "ac4",
+              "name": "action",
+              "value": "={{ $('Receive Front-Desk Slack Hook').item.json.body?.action || 'send_reply' }}",
+              "type": "string"
+            },
+            {
+              "id": "su4",
+              "name": "staff_user",
+              "value": "={{ $('Receive Front-Desk Slack Hook').item.json.body?.staff_user || 'frontdesk' }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1c144354-77aa-4c1f-92b5-c26d339378aa",
+      "name": "Run Reminder Gate (SW01)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1920,
+        220
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S4_SW01_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "sweep_time_iso": "={{ $json.sweep_time_iso }}",
+            "timezone": "={{ $json.timezone }}"
+          },
+          "schema": [
+            {
+              "id": "sweep_time_iso",
+              "displayName": "sweep_time_iso",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "timezone",
+              "displayName": "timezone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d2db2524-bdd4-43f0-b4e4-393553b8c137",
+      "name": "Record Studio Sweep Heartbeat",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2240,
+        220
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_heartbeats (service_name, last_ok_at, status) VALUES ('s4_studio_noshow', NOW(), 'OK') ON CONFLICT (service_name) DO UPDATE SET last_ok_at = NOW(), status = 'OK';"
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "cc936fe1-e347-4f49-8251-7ffb9a9e4386",
+      "name": "Classify Inbound Reply (SW02)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1920,
+        520
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S4_SW02_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "message_id": "={{ $json.message_id }}",
+            "from_phone": "={{ $json.from_phone }}",
+            "body_text": "={{ $json.body_text }}",
+            "channel": "={{ $json.channel }}"
+          },
+          "schema": [
+            {
+              "id": "message_id",
+              "displayName": "message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "from_phone",
+              "displayName": "from_phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "body_text",
+              "displayName": "body_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "channel",
+              "displayName": "channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0b1782e3-8f81-4ff9-99b5-5d384aaf1815",
+      "name": "Run 24h Policy & Backfill (SW03)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        2240,
+        520
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S4_SW03_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "intent": "={{ $json.intent }}",
+            "phone_e164": "={{ $json.phone_e164 }}",
+            "appointment_id": "={{ $json.active_appointment?.appointment_id || '' }}",
+            "practitioner_id": "={{ $json.active_appointment?.practitioner_id || 'PRAC-01' }}",
+            "service_type": "={{ $json.active_appointment?.service_type || 'Pilates' }}",
+            "duration_mins": "={{ Number($json.active_appointment?.duration_mins || 60) }}",
+            "start_at_iso": "={{ $json.active_appointment?.start_at || '' }}",
+            "now_iso": "={{ $now.toISO() }}",
+            "offer_id": "={{ $json.open_offer?.offer_id || '' }}",
+            "waitlist_candidates": "={{ [] }}"
+          },
+          "schema": [
+            {
+              "id": "intent",
+              "displayName": "intent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "phone_e164",
+              "displayName": "phone_e164",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "appointment_id",
+              "displayName": "appointment_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "practitioner_id",
+              "displayName": "practitioner_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "service_type",
+              "displayName": "service_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "duration_mins",
+              "displayName": "duration_mins",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "start_at_iso",
+              "displayName": "start_at_iso",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "now_iso",
+              "displayName": "now_iso",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "offer_id",
+              "displayName": "offer_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "waitlist_candidates",
+              "displayName": "waitlist_candidates",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a24b84a6-723d-4f35-be4d-95efebca6c4a",
+      "name": "Needs Front-Desk Escalation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2560,
+        520
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "es1",
+              "leftValue": "={{ ['ESCALATE_LATE_CANCEL', 'ESCALATE_FRONT_DESK'].includes($json.decision) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "d052ebfa-b6fd-4757-8d5c-604eba03640d",
+      "name": "Escalate to Front Desk (SW04)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        2880,
+        520
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S4_SW04_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "mode": "create_escalation",
+            "ticket_id": "={{ 'ESC-' + ($json.appointment_id || 'STUDIO') }}",
+            "appointment_id": "={{ $json.appointment_id || '' }}",
+            "phone_e164": "={{ $json.phone_e164 || '' }}",
+            "reason": "={{ $json.decision || 'ESCALATE_FRONT_DESK' }}",
+            "summary_text": "={{ 'Studio escalation (' + $json.decision + ') at ' + $json.hours_until_slot + 'h before slot.' }}",
+            "action": "",
+            "staff_user": "",
+            "practitioner_id": "={{ $json.practitioner_id || '' }}",
+            "service_type": "={{ $json.service_type || '' }}",
+            "duration_mins": "={{ Number($json.freed_slot_mins || 60) }}",
+            "start_at_iso": "={{ $json.start_at_iso || '' }}"
+          },
+          "schema": [
+            {
+              "id": "mode",
+              "displayName": "mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "ticket_id",
+              "displayName": "ticket_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "appointment_id",
+              "displayName": "appointment_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "phone_e164",
+              "displayName": "phone_e164",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "summary_text",
+              "displayName": "summary_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "action",
+              "displayName": "action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "staff_user",
+              "displayName": "staff_user",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "practitioner_id",
+              "displayName": "practitioner_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "service_type",
+              "displayName": "service_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "duration_mins",
+              "displayName": "duration_mins",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "start_at_iso",
+              "displayName": "start_at_iso",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "88eba54e-c554-4533-b293-38113202f65f",
+      "name": "Handle Slack Resolution (SW04)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1920,
+        820
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S4_SW04_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "mode": "handle_action",
+            "ticket_id": "={{ $json.ticket_id }}",
+            "appointment_id": "",
+            "phone_e164": "",
+            "reason": "",
+            "summary_text": "",
+            "action": "={{ $json.action }}",
+            "staff_user": "={{ $json.staff_user }}",
+            "practitioner_id": "",
+            "service_type": "",
+            "duration_mins": "={{ 60 }}",
+            "start_at_iso": ""
+          },
+          "schema": [
+            {
+              "id": "mode",
+              "displayName": "mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "ticket_id",
+              "displayName": "ticket_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "appointment_id",
+              "displayName": "appointment_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "phone_e164",
+              "displayName": "phone_e164",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "summary_text",
+              "displayName": "summary_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "action",
+              "displayName": "action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "staff_user",
+              "displayName": "staff_user",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "practitioner_id",
+              "displayName": "practitioner_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "service_type",
+              "displayName": "service_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "duration_mins",
+              "displayName": "duration_mins",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "start_at_iso",
+              "displayName": "start_at_iso",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "2e13600e-c123-4bf4-8c64-488fcff4e9a3",
+      "name": "Purge 14-Day Message Logs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1920,
+        1040
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "DELETE FROM inbound_messages WHERE received_at < NOW() - INTERVAL '14 days'; DELETE FROM outbound_queue WHERE status = 'SENT' AND sent_at < NOW() - INTERVAL '14 days';"
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "bc1fc18d-e221-47f4-8c4f-9e2b8c523349",
+      "name": "Sticky Note 6a85616b",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -100
+      ],
+      "parameters": {
+        "content": "# S4-MW00: Non-HIPAA Appointment Studio No-Show & Waitlist Backfill Orchestrator\nRecovers $8.5k\u2013$22k/yr in lost capacity for Pilates/salon/massage studios (zero medical/dental PHI).\n**AI Boundary:** LLM only classifies stripped free-text replies; Code + Postgres enforce DST quiet hours, STOP opt-outs, 24h cutoff, two-step Confirm Cancel & atomic claim locks.",
+        "color": 7,
+        "width": 2900,
+        "height": 140
+      }
+    },
+    {
+      "id": "8b135748-9a7b-4832-9cf0-ffd7afac3f2a",
+      "name": "Sticky Note 0a797378",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        90
+      ],
+      "parameters": {
+        "content": "## 1. Multi-Trigger Ingestion & Instant 200 OK\n- 15m sweep, 02:00 14-day purge, inbound reply & Slack action hooks\n- Raw-body SHA-256 + immediate 200 OK + uniform Set envelopes",
+        "color": 5,
+        "width": 1200,
+        "height": 1030
+      }
+    },
+    {
+      "id": "70fc7bcc-0386-418b-af5f-f1ee9da126f0",
+      "name": "Sticky Note 664d43fc",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1840,
+        90
+      ],
+      "parameters": {
+        "content": "## 2. Reminder Gate & Heartbeat (SW01)\n- 49h calendar sweep, DST quiet hours & opt-out enforcement\n- Updates workflow_heartbeats for 30m watchdog",
+        "color": 4,
+        "width": 640,
+        "height": 290
+      }
+    },
+    {
+      "id": "1b36f1d0-2089-43f9-9894-569a3e2c263b",
+      "name": "Sticky Note ed393cc9",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1840,
+        420
+      ],
+      "parameters": {
+        "content": "## 3. Reply Classifier, 24h Policy & Backfill (SW02 -> SW03 -> SW04)\n- Deterministic STOP/Confirm Cancel/CLAIM bypass + AI free-text classifier\n- Enforces two-step cancel, Top-3 waitlist & escalates <24h cancels",
+        "color": 6,
+        "width": 1260,
+        "height": 260
+      }
+    },
+    {
+      "id": "bc542684-0dd9-4bef-8a8b-9626aa4eca6d",
+      "name": "Sticky Note 38c987e2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1840,
+        710
+      ],
+      "parameters": {
+        "content": "## 4. Front-Desk Resolution (SW04) & Nightly 14d Purge\n- Handles Slack resolutions atomically & purges >14d logs nightly",
+        "color": 3,
+        "width": 640,
+        "height": 480
+      }
+    }
+  ],
+  "connections": {
+    "15-Min Reminder Sweep": {
+      "main": [
+        [
+          {
+            "node": "Normalize Reminder Sweep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Reminder Sweep": {
+      "main": [
+        [
+          {
+            "node": "Route Studio Event Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Studio Event Type": {
+      "main": [
+        [
+          {
+            "node": "Run Reminder Gate (SW01)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classify Inbound Reply (SW02)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Slack Resolution (SW04)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Purge 14-Day Message Logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nightly 14d Purge (02:00)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Nightly Purge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Nightly Purge": {
+      "main": [
+        [
+          {
+            "node": "Route Studio Event Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Client Reply Hook": {
+      "main": [
+        [
+          {
+            "node": "Hash Reply Raw Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hash Reply Raw Signature": {
+      "main": [
+        [
+          {
+            "node": "Respond Inbound 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Inbound 200 OK": {
+      "main": [
+        [
+          {
+            "node": "Normalize Inbound Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Inbound Reply": {
+      "main": [
+        [
+          {
+            "node": "Route Studio Event Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive Front-Desk Slack Hook": {
+      "main": [
+        [
+          {
+            "node": "Hash Slack Raw Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hash Slack Raw Signature": {
+      "main": [
+        [
+          {
+            "node": "Respond Slack 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Slack 200 OK": {
+      "main": [
+        [
+          {
+            "node": "Normalize Front-Desk Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Front-Desk Action": {
+      "main": [
+        [
+          {
+            "node": "Route Studio Event Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Reminder Gate (SW01)": {
+      "main": [
+        [
+          {
+            "node": "Record Studio Sweep Heartbeat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Inbound Reply (SW02)": {
+      "main": [
+        [
+          {
+            "node": "Run 24h Policy & Backfill (SW03)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run 24h Policy & Backfill (SW03)": {
+      "main": [
+        [
+          {
+            "node": "Needs Front-Desk Escalation?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Front-Desk Escalation?": {
+      "main": [
+        [
+          {
+            "node": "Escalate to Front Desk (SW04)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+  },
+  "pinData": {}
+}

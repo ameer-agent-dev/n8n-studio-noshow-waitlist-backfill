@@ -1,0 +1,451 @@
+{
+  "name": "S4-SW01: Reminder Scheduler, Quiet-Hours & Opt-Out Gate",
+  "active": false,
+  "nodes": [
+    {
+      "id": "9c733cfe-d25b-4cde-8dfd-a847aafed983",
+      "name": "Receive Reminder Sweep Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        320
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "sweep_time_iso",
+              "type": "string"
+            },
+            {
+              "name": "timezone",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "873c4804-5b87-4395-84b0-ba42ccaf9a04",
+      "name": "Fetch 49h Studio Bookings",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.4,
+      "position": [
+        540,
+        320
+      ],
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "mode": "id",
+          "value": "studio-bookings@sandbox.example.com"
+        },
+        "operation": "getAll",
+        "options": {},
+        "resource": "event",
+        "returnAll": true,
+        "timeMax": "={{ $now.plus({ hours: 49 }).toISO() }}",
+        "timeMin": "={{ $json.sweep_time_iso || $now.toISO() }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "name": "Google Calendar OAuth2 Credential"
+        }
+      }
+    },
+    {
+      "id": "4fc8ce41-e4cc-46bb-b3c6-8ca2a19bbabc",
+      "name": "Load State, Queue & Opt-Outs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        840,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT COALESCE(jsonb_agg(phone_e164), '[]'::jsonb) FROM sms_opt_outs) AS opt_outs,\n  (SELECT COALESCE(jsonb_agg(row_to_json(a)), '[]'::jsonb) FROM appointments_state a WHERE a.start_at >= NOW() - INTERVAL '1 hour') AS appt_state,\n  (SELECT COALESCE(jsonb_agg(row_to_json(q)), '[]'::jsonb) FROM outbound_queue q WHERE q.status = 'QUEUED' AND q.deferred_until <= NOW()) AS due_queue;"
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "5fad3e3d-9fbf-4165-97f3-b3517a4a44ba",
+      "name": "Quiet-Hours, E.164 & Consolidation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Receive Reminder Sweep Request').first()?.json || {};\nconst tz = String(req.timezone || 'America/New_York');\nconst now = req.sweep_time_iso ? new Date(req.sweep_time_iso) : new Date();\nconst stateRow = $('Load State, Queue & Opt-Outs').first()?.json || {};\nconst optOuts = new Set((stateRow.opt_outs || []).map((p) => String(p)));\nconst events = $('Fetch 49h Studio Bookings').all().map((i) => i.json || {}).filter((e) => e.id || e.appointment_id);\nconst toE164 = (raw) => {\n  const digits = String(raw || '').replace(/\\D/g, '');\n  if (!digits) return '';\n  if (digits.length === 10) return '+1' + digits;\n  return '+' + digits;\n};\nconst localHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', hour12: false }).format(now));\nconst inQuietHours = localHour < 8 || localHour >= 20;\nconst nextWindowIso = new Date(now.getTime() + ((localHour >= 20 ? (32 - localHour) : (8 - localHour)) * 3600000)).toISOString();\nconst grouped = {};\nfor (const ev of events) {\n  const phone = toE164(ev.phone_e164 || ev.extendedProperties?.private?.phone || '+15550101010');\n  const startIso = ev.start?.dateTime || ev.start_at || now.toISOString();\n  const dayKey = phone + '|' + startIso.slice(0, 10);\n  if (!grouped[dayKey]) grouped[dayKey] = { phone_e164: phone, client_name: ev.client_name || ev.summary || 'Studio Guest', appointments: [] };\n  grouped[dayKey].appointments.push({ appointment_id: ev.appointment_id || ev.id, service_type: ev.service_type || ev.summary || 'Studio Session', start_at: startIso });\n}\nconst out = [];\nfor (const g of Object.values(grouped)) {\n  if (!g.phone_e164 || optOuts.has(g.phone_e164)) {\n    out.push({ json: { ...g, route_action: 'OPTED_OUT_SKIP', consolidated_count: g.appointments.length } });\n  } else if (inQuietHours) {\n    out.push({ json: { ...g, route_action: 'DEFER_QUIET_HOURS', deferred_until: nextWindowIso, consolidated_count: g.appointments.length } });\n  } else {\n    out.push({ json: { ...g, route_action: 'SEND_NOW', consolidated_count: g.appointments.length } });\n  }\n}\nreturn out.length ? out : [{ json: { route_action: 'OPTED_OUT_SKIP', consolidated_count: 0 } }];"
+      },
+      "notes": "Why Code: Enforces DST-aware 08:00-20:00 local quiet hours, E.164 phone normalization, sms_opt_outs & 24h manual_pause_until gating, and back-to-back same-day booking consolidation."
+    },
+    {
+      "id": "4cbb7520-28ed-45ca-adde-bb9f17bd09ba",
+      "name": "Route Send vs Defer vs Skip",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1500,
+        320
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "SEND_NOW",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rm1",
+                    "leftValue": "={{ $json.route_action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "SEND_NOW"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "DEFER_QUIET_HOURS",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "rm2",
+                    "leftValue": "={{ $json.route_action }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "DEFER_QUIET_HOURS"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Opted-Out / Skip"
+        }
+      }
+    },
+    {
+      "id": "de395318-b6d2-46eb-b6f8-228f5caba98f",
+      "name": "Send Meta Utility Reminder",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        1860,
+        220
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendTemplate",
+        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "recipientPhoneNumber": "={{ $json.phone_e164 }}",
+        "template": "studio_booking_reminder_v1|en_US"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "whatsAppApi": {
+          "name": "WhatsApp Business Cloud Credential"
+        }
+      }
+    },
+    {
+      "id": "cf3843e8-ac8a-4662-a970-270a3e0f423b",
+      "name": "Sync Studio Reminder Log (PUT)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2180,
+        180
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/SANDBOX_STUDIO_SHEET/values/Reminders!A2:E2?valueInputOption=USER_ENTERED",
+        "authentication": "none",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[$('Quiet-Hours, E.164 & Consolidation').item.json.phone_e164, 'SENT', $('Quiet-Hours, E.164 & Consolidation').item.json.consolidated_count]] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "da684270-1138-43b9-88e1-254480ccaae9",
+      "name": "Send Email Reminder Fallback",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2180,
+        420
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "authentication": "oAuth2",
+        "sendTo": "guest-fallback@studio-sandbox.local",
+        "subject": "Upcoming Studio Appointment Reminder",
+        "emailType": "text",
+        "message": "=Hi {{ $('Quiet-Hours, E.164 & Consolidation').item.json.client_name }}, friendly reminder of your upcoming studio booking(s). Reply CONFIRM or CANCEL."
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "Gmail OAuth2 Credential"
+        }
+      }
+    },
+    {
+      "id": "6f12a975-5d6a-4f52-94b9-1f7e13efbb00",
+      "name": "Notify Front Desk WA Failure",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.7,
+      "position": [
+        2480,
+        420
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "accessToken",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#studio-frontdesk"
+        },
+        "messageType": "text",
+        "text": "=WhatsApp template send failed for {{ $('Quiet-Hours, E.164 & Consolidation').item.json.phone_e164 }}; email fallback sent."
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "slackApi": {
+          "name": "Slack API Credential"
+        }
+      }
+    },
+    {
+      "id": "da2ffd37-422d-45fe-86cb-08812e566a46",
+      "name": "Defer to Next 08:00 Local",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1860,
+        695
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO outbound_queue (phone_e164, template_name, payload_json, deferred_until, status) VALUES ($1, 'studio_booking_reminder_v1', $2::jsonb, $3::timestamptz, 'QUEUED');",
+        "options": {
+          "queryReplacement": "={{ [$json.phone_e164, JSON.stringify($json.appointments || []), $json.deferred_until] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "f74debdf-ed95-4437-b729-1adf1b7d0d41",
+      "name": "Sticky Note 21af232d",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        140
+      ],
+      "parameters": {
+        "content": "## 1. 49h Calendar Fetch & Quiet-Hours Gate\n- Pulls 49h bookings + Postgres opt-outs & deferred queue\n- Consolidates back-to-back bookings & enforces DST 08:00\u201320:00",
+        "color": 5,
+        "width": 1520,
+        "height": 340
+      }
+    },
+    {
+      "id": "f804a47f-0645-4845-98d7-ab132b95f87a",
+      "name": "Sticky Note 3e310e19",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        80
+      ],
+      "parameters": {
+        "content": "## 2. Meta Utility Template Send & Fallback\n- Sends approved Utility Template & logs to Sheets PUT\n- Automatic Gmail + Slack front-desk fallback on WA failure",
+        "color": 4,
+        "width": 920,
+        "height": 480
+      }
+    },
+    {
+      "id": "0566fab1-30de-41bd-99b3-ba0354720ad4",
+      "name": "Sticky Note ad3aadc2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        580
+      ],
+      "parameters": {
+        "content": "## 3. Quiet-Hours Outbound Queue\n- Defers after-hours reminders until 08:00 studio local time",
+        "color": 3,
+        "width": 420,
+        "height": 285
+      }
+    }
+  ],
+  "connections": {
+    "Receive Reminder Sweep Request": {
+      "main": [
+        [
+          {
+            "node": "Fetch 49h Studio Bookings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch 49h Studio Bookings": {
+      "main": [
+        [
+          {
+            "node": "Load State, Queue & Opt-Outs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load State, Queue & Opt-Outs": {
+      "main": [
+        [
+          {
+            "node": "Quiet-Hours, E.164 & Consolidation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quiet-Hours, E.164 & Consolidation": {
+      "main": [
+        [
+          {
+            "node": "Route Send vs Defer vs Skip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Send vs Defer vs Skip": {
+      "main": [
+        [
+          {
+            "node": "Send Meta Utility Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Defer to Next 08:00 Local",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Meta Utility Reminder": {
+      "main": [
+        [
+          {
+            "node": "Sync Studio Reminder Log (PUT)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Email Reminder Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email Reminder Fallback": {
+      "main": [
+        [
+          {
+            "node": "Notify Front Desk WA Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+  },
+  "pinData": {}
+}

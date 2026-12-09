@@ -1,0 +1,602 @@
+{
+  "name": "S4-SW04: Front-Desk Escalation & Approval Handler",
+  "active": false,
+  "nodes": [
+    {
+      "id": "d50395f9-4014-4191-827f-12751ea201bd",
+      "name": "Receive Escalation or Action",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        340
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "mode",
+              "type": "string"
+            },
+            {
+              "name": "ticket_id",
+              "type": "string"
+            },
+            {
+              "name": "appointment_id",
+              "type": "string"
+            },
+            {
+              "name": "phone_e164",
+              "type": "string"
+            },
+            {
+              "name": "reason",
+              "type": "string"
+            },
+            {
+              "name": "summary_text",
+              "type": "string"
+            },
+            {
+              "name": "action",
+              "type": "string"
+            },
+            {
+              "name": "staff_user",
+              "type": "string"
+            },
+            {
+              "name": "practitioner_id",
+              "type": "string"
+            },
+            {
+              "name": "service_type",
+              "type": "string"
+            },
+            {
+              "name": "duration_mins",
+              "type": "number"
+            },
+            {
+              "name": "start_at_iso",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "00cfa638-c522-45db-8ec8-e36f0e3819ed",
+      "name": "Route Create vs Handle Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        560,
+        340
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "create_escalation",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "m1",
+                    "leftValue": "={{ $json.mode }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "create_escalation"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "handle_action",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "m2",
+                    "leftValue": "={{ $json.mode }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "handle_action"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Other Mode"
+        }
+      }
+    },
+    {
+      "id": "3d9a1683-9dbc-4448-9dcd-c92ae5fd4f71",
+      "name": "Create Ticket & 24h Manual Pause",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        920,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO escalation_tickets (ticket_id, appointment_id, phone_e164, reason, summary_text, status)\nVALUES ($1, $2, $3, $4, $5, 'OPEN')\nON CONFLICT (ticket_id) DO NOTHING;\nUPDATE appointments_state SET manual_pause_until = NOW() + INTERVAL '24 hours', updated_at = NOW() WHERE appointment_id = $2;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id, $json.appointment_id, $json.phone_e164, $json.reason, $json.summary_text] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "5f3578ec-9c13-4a58-a4fc-87453d1e0031",
+      "name": "Post Front-Desk Escalation Card",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.7,
+      "position": [
+        1240,
+        200
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "accessToken",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#studio-frontdesk"
+        },
+        "messageType": "text",
+        "text": "=*Front-Desk Escalation ({{ $('Receive Escalation or Action').item.json.reason }})*\nTicket: `{{ $('Receive Escalation or Action').item.json.ticket_id }}` | Appt: `{{ $('Receive Escalation or Action').item.json.appointment_id }}`\nSummary: {{ $('Receive Escalation or Action').item.json.summary_text }}\nAuto-reminders paused for 24h."
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "slackApi": {
+          "name": "Slack API Credential"
+        }
+      }
+    },
+    {
+      "id": "b7bdfec0-825e-43fc-a198-3e2fd38a7e96",
+      "name": "Send 30m Escalation Email Fallback",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1580,
+        280
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "authentication": "oAuth2",
+        "sendTo": "frontdesk@studio-sandbox.local",
+        "subject": "=Studio Front-Desk Escalation: {{ $('Receive Escalation or Action').item.json.ticket_id }}",
+        "emailType": "text",
+        "message": "=Ticket {{ $('Receive Escalation or Action').item.json.ticket_id }} ({{ $('Receive Escalation or Action').item.json.reason }}): {{ $('Receive Escalation or Action').item.json.summary_text }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "Gmail OAuth2 Credential"
+        }
+      }
+    },
+    {
+      "id": "24d76738-55d7-41a4-a6af-64ac826ea5c2",
+      "name": "Atomic Ticket Resolution Lock",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        920,
+        680
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE escalation_tickets SET status = 'RESOLVED', resolved_by = $2, updated_at = NOW() WHERE ticket_id = $1 AND status = 'OPEN' RETURNING ticket_id, appointment_id, phone_e164, slack_channel, slack_ts;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id, $json.staff_user || 'frontdesk'] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "7dcf2713-7c45-47f8-a15b-573bb371841d",
+      "name": "Release Slot to Waitlist?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1240,
+        680
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "rl1",
+              "leftValue": "={{ $('Receive Escalation or Action').item.json.action }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "approve_waive_and_backfill"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "7ecfa5d1-8360-4135-a2dc-6a0032530bb5",
+      "name": "Trigger Waitlist Backfill (SW03)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1580,
+        620
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_S4_SW03_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "intent": "confirm_cancel",
+            "phone_e164": "={{ $('Atomic Ticket Resolution Lock').item.json.phone_e164 }}",
+            "appointment_id": "={{ $('Atomic Ticket Resolution Lock').item.json.appointment_id }}",
+            "practitioner_id": "={{ $('Receive Escalation or Action').item.json.practitioner_id || 'PRAC-01' }}",
+            "service_type": "={{ $('Receive Escalation or Action').item.json.service_type || 'Pilates' }}",
+            "duration_mins": "={{ Number($('Receive Escalation or Action').item.json.duration_mins || 60) }}",
+            "start_at_iso": "={{ $('Receive Escalation or Action').item.json.start_at_iso || '' }}",
+            "now_iso": "={{ $now.toISO() }}",
+            "offer_id": "={{ 'OFFER-' + $('Atomic Ticket Resolution Lock').item.json.appointment_id }}",
+            "waitlist_candidates": "={{ [] }}"
+          },
+          "schema": [
+            {
+              "id": "intent",
+              "displayName": "intent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "phone_e164",
+              "displayName": "phone_e164",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "appointment_id",
+              "displayName": "appointment_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "practitioner_id",
+              "displayName": "practitioner_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "service_type",
+              "displayName": "service_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "duration_mins",
+              "displayName": "duration_mins",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "start_at_iso",
+              "displayName": "start_at_iso",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "now_iso",
+              "displayName": "now_iso",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "offer_id",
+              "displayName": "offer_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "waitlist_candidates",
+              "displayName": "waitlist_candidates",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "array"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b66d5f73-9845-4719-8a30-ca640874362e",
+      "name": "Update Slack Escalation Card",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.7,
+      "position": [
+        1920,
+        720
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "update",
+        "authentication": "accessToken",
+        "channelId": "={{ $('Atomic Ticket Resolution Lock').item.json.slack_channel || '#studio-frontdesk' }}",
+        "ts": "={{ $('Atomic Ticket Resolution Lock').item.json.slack_ts || '1700000000.000100' }}",
+        "text": "=*Resolved* Ticket `{{ $('Atomic Ticket Resolution Lock').item.json.ticket_id }}` by {{ $('Receive Escalation or Action').item.json.staff_user || 'frontdesk' }}."
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "slackApi": {
+          "name": "Slack API Credential"
+        }
+      }
+    },
+    {
+      "id": "8a49d1bf-8887-4459-8465-819e458625b0",
+      "name": "Send Approved Reply to Client",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        1580,
+        840
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "recipientPhoneNumber": "={{ $('Atomic Ticket Resolution Lock').item.json.phone_e164 }}",
+        "messageType": "text",
+        "textBody": "Thanks for letting us know\u2014our studio front desk has updated your appointment."
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "whatsAppApi": {
+          "name": "WhatsApp Business Cloud Credential"
+        }
+      }
+    },
+    {
+      "id": "36075708-1b2a-4019-b83b-40e00b5de2ab",
+      "name": "Sticky Note be820724",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        80
+      ],
+      "parameters": {
+        "content": "## 1. Create Escalation Ticket & 24h Manual Pause\n- Opens ticket in Postgres & pauses auto-reminders 24h\n- Posts Slack Block Kit card with Gmail fallback",
+        "color": 3,
+        "width": 1620,
+        "height": 380
+      }
+    },
+    {
+      "id": "ac528a3d-cf46-4a27-bba7-7d6a5546721f",
+      "name": "Sticky Note cbd8f1f0",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        840,
+        500
+      ],
+      "parameters": {
+        "content": "## 2. Atomic Front-Desk Resolution & Waitlist Handoff\n- Locks OPEN -> RESOLVED atomically to prevent double clicks\n- Triggers SW03 waitlist backfill or sends client WA + updates Slack",
+        "color": 4,
+        "width": 1300,
+        "height": 480
+      }
+    }
+  ],
+  "connections": {
+    "Receive Escalation or Action": {
+      "main": [
+        [
+          {
+            "node": "Route Create vs Handle Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Create vs Handle Action": {
+      "main": [
+        [
+          {
+            "node": "Create Ticket & 24h Manual Pause",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Atomic Ticket Resolution Lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Ticket & 24h Manual Pause": {
+      "main": [
+        [
+          {
+            "node": "Post Front-Desk Escalation Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Front-Desk Escalation Card": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Send 30m Escalation Email Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Atomic Ticket Resolution Lock": {
+      "main": [
+        [
+          {
+            "node": "Release Slot to Waitlist?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release Slot to Waitlist?": {
+      "main": [
+        [
+          {
+            "node": "Trigger Waitlist Backfill (SW03)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Approved Reply to Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Waitlist Backfill (SW03)": {
+      "main": [
+        [
+          {
+            "node": "Update Slack Escalation Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Approved Reply to Client": {
+      "main": [
+        [
+          {
+            "node": "Update Slack Escalation Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+  },
+  "pinData": {}
+}

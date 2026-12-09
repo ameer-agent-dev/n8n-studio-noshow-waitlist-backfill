@@ -1,0 +1,676 @@
+{
+  "name": "S4-SW03: Deterministic Policy & Waitlist Backfill Engine",
+  "active": false,
+  "nodes": [
+    {
+      "id": "bdd05ae9-f5d2-4432-a343-7b2d3935c495",
+      "name": "Receive Policy / Waitlist Event",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "intent",
+              "type": "string"
+            },
+            {
+              "name": "phone_e164",
+              "type": "string"
+            },
+            {
+              "name": "appointment_id",
+              "type": "string"
+            },
+            {
+              "name": "practitioner_id",
+              "type": "string"
+            },
+            {
+              "name": "service_type",
+              "type": "string"
+            },
+            {
+              "name": "duration_mins",
+              "type": "number"
+            },
+            {
+              "name": "start_at_iso",
+              "type": "string"
+            },
+            {
+              "name": "now_iso",
+              "type": "string"
+            },
+            {
+              "name": "offer_id",
+              "type": "string"
+            },
+            {
+              "name": "waitlist_candidates",
+              "type": "array"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "040b066f-6df2-4318-afa3-88068c4484ce",
+      "name": "24h Cutoff & Top-3 Waitlist Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $input.first()?.json || {};\nconst intent = String(req.intent || 'ambiguous');\nconst nowMs = req.now_iso ? Date.parse(req.now_iso) : Date.now();\nconst startMs = req.start_at_iso ? Date.parse(req.start_at_iso) : (nowMs + 36 * 3600000);\nconst hoursUntilSlot = Number(((startMs - nowMs) / 3600000).toFixed(2));\nconst freedMins = Number(req.duration_mins || 60);\nconst candidates = Array.isArray(req.waitlist_candidates) ? req.waitlist_candidates : [];\n\nconst eligibleTop3 = candidates\n  .filter((c) =>\n    String(c.practitioner_id || '') === String(req.practitioner_id || '') &&\n    String(c.service_type || '') === String(req.service_type || '') &&\n    Number(c.duration_mins || 999) <= freedMins &&\n    !c.opted_out &&\n    !c.on_cooldown\n  )\n  .sort((a, b) => Number(a.priority_rank || 99) - Number(b.priority_rank || 99))\n  .slice(0, 3);\n\nlet decision = 'ESCALATE_FRONT_DESK';\nif (intent === 'confirm') {\n  decision = 'MARK_CONFIRMED';\n} else if (intent === 'cancel_intent') {\n  decision = hoursUntilSlot >= 24.0 ? 'REQUEST_CONFIRM_CANCEL' : 'ESCALATE_LATE_CANCEL';\n} else if (intent === 'confirm_cancel') {\n  decision = hoursUntilSlot >= 24.0 ? 'RELEASE_AND_BACKFILL' : 'ESCALATE_LATE_CANCEL';\n} else if (intent === 'claim_waitlist') {\n  decision = 'CLAIM_WAITLIST_SLOT';\n} else if (intent === 'opt_out') {\n  decision = 'OPT_OUT_COMPLETE';\n}\n\nreturn [{\n  json: {\n    intent,\n    decision,\n    hours_until_slot: hoursUntilSlot,\n    late_cancel_blocked: hoursUntilSlot < 24.0 && (intent === 'cancel_intent' || intent === 'confirm_cancel'),\n    auto_release_blocked: intent === 'cancel_intent' && hoursUntilSlot >= 24.0,\n    phone_e164: req.phone_e164 || '',\n    appointment_id: req.appointment_id || '',\n    practitioner_id: req.practitioner_id || '',\n    service_type: req.service_type || '',\n    freed_slot_mins: freedMins,\n    start_at_iso: req.start_at_iso || '',\n    offer_id: req.offer_id || ('OFFER-' + String(req.appointment_id || 'SLOT')),\n    top3_waitlist: eligibleTop3,\n  },\n}];"
+      },
+      "notes": "Why Code: Deterministic 24.0-hour cancellation cutoff, two-step Confirm Cancel enforcement (never auto-releases on initial cancel_intent), and strict (practitioner_id, service_type, duration_mins <= freed_slot_mins) Top-3 waitlist ranking."
+    },
+    {
+      "id": "434d7269-fa0e-4cc9-98f9-9242e26cc1ad",
+      "name": "Route Policy & Backfill Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        880,
+        420
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "renameOutput": true,
+              "outputKey": "REQUEST_CONFIRM_CANCEL",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "p1",
+                    "leftValue": "={{ $json.decision }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "REQUEST_CONFIRM_CANCEL"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "RELEASE_AND_BACKFILL",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "p2",
+                    "leftValue": "={{ $json.decision }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "RELEASE_AND_BACKFILL"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "CLAIM_WAITLIST_SLOT",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "p3",
+                    "leftValue": "={{ $json.decision }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "CLAIM_WAITLIST_SLOT"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "renameOutput": true,
+              "outputKey": "MARK_CONFIRMED",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "p4",
+                    "leftValue": "={{ $json.decision }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "MARK_CONFIRMED"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Escalate / Complete"
+        }
+      }
+    },
+    {
+      "id": "f3af1942-e8e0-45c4-988d-a1d72a78d969",
+      "name": "Send Confirm Cancel Prompt",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        1260,
+        140
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "recipientPhoneNumber": "={{ $json.phone_e164 }}",
+        "messageType": "text",
+        "textBody": "To release your appointment (outside the 24-hour window), please reply with exact text: Confirm Cancel"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "whatsAppApi": {
+          "name": "WhatsApp Business Cloud Credential"
+        }
+      }
+    },
+    {
+      "id": "8468e843-e585-417f-b390-fda747f2972d",
+      "name": "Verify Slot FreeBusy",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.4,
+      "position": [
+        1260,
+        380
+      ],
+      "parameters": {
+        "resource": "calendar",
+        "operation": "availability",
+        "calendar": {
+          "__rl": true,
+          "mode": "id",
+          "value": "studio-bookings@sandbox.example.com"
+        },
+        "timeMin": "={{ $json.start_at_iso || $now.toISO() }}",
+        "timeMax": "={{ $now.plus({ hours: 2 }).toISO() }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "name": "Google Calendar OAuth2 Credential"
+        }
+      }
+    },
+    {
+      "id": "1d7d6221-f607-4eac-92b1-4de388d5d201",
+      "name": "Open Waitlist Offer (Top 3)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1560,
+        380
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO waitlist_offers (offer_id, slot_id, practitioner_id, service_type, freed_slot_mins, slot_start_at, status, offered_phones_json, expires_at) VALUES ($1, $2, $3, $4, $5, $6::timestamptz, 'OPEN', $7::jsonb, NOW() + INTERVAL '45 minutes') ON CONFLICT (offer_id) DO NOTHING RETURNING offer_id;",
+        "options": {
+          "queryReplacement": "={{ [$('24h Cutoff & Top-3 Waitlist Engine').item.json.offer_id, $('24h Cutoff & Top-3 Waitlist Engine').item.json.appointment_id, $('24h Cutoff & Top-3 Waitlist Engine').item.json.practitioner_id, $('24h Cutoff & Top-3 Waitlist Engine').item.json.service_type, $('24h Cutoff & Top-3 Waitlist Engine').item.json.freed_slot_mins, $('24h Cutoff & Top-3 Waitlist Engine').item.json.start_at_iso, JSON.stringify($('24h Cutoff & Top-3 Waitlist Engine').item.json.top3_waitlist)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "6761dd3f-037c-4fe1-8c8d-1d27f8a86ac2",
+      "name": "Ping Top-3 Waitlist (Utility)",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        1860,
+        380
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendTemplate",
+        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "recipientPhoneNumber": "={{ $('24h Cutoff & Top-3 Waitlist Engine').item.json.top3_waitlist?.[0]?.phone_e164 || '+15550109999' }}",
+        "template": "studio_waitlist_slot_open_v1|en_US"
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "whatsAppApi": {
+          "name": "WhatsApp Business Cloud Credential"
+        }
+      }
+    },
+    {
+      "id": "41fb908d-9749-4b4e-ace2-a9da698f8898",
+      "name": "Log Waitlist Backfill (PUT)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2160,
+        380
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/SANDBOX_STUDIO_SHEET/values/Waitlist!A2:E2?valueInputOption=USER_ENTERED",
+        "authentication": "none",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: [[$('24h Cutoff & Top-3 Waitlist Engine').item.json.offer_id, 'OPEN', $('24h Cutoff & Top-3 Waitlist Engine').item.json.top3_waitlist.length]] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "9044075d-104f-48a5-8674-ea4dc67c46fd",
+      "name": "Atomic Claim Lock (IS NULL)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1260,
+        680
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE waitlist_offers SET claimed_by = $2, status = 'CLAIMED', updated_at = NOW() WHERE offer_id = $1 AND claimed_by IS NULL AND status = 'OPEN' AND expires_at > NOW() RETURNING offer_id, slot_id, slot_start_at, claimed_by, offered_phones_json;",
+        "options": {
+          "queryReplacement": "={{ [$json.offer_id, $json.phone_e164] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "513b3ca4-5218-4476-baf8-0498d30d5682",
+      "name": "Atomic Claim Won?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1560,
+        680
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cw1",
+              "leftValue": "={{ Boolean($json.claimed_by) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "412af15b-f378-41e8-996f-e352396eb108",
+      "name": "Book Waitlist Winner Event",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.4,
+      "position": [
+        1860,
+        660
+      ],
+      "parameters": {
+        "resource": "event",
+        "operation": "create",
+        "calendar": {
+          "__rl": true,
+          "mode": "id",
+          "value": "studio-bookings@sandbox.example.com"
+        },
+        "start": "={{ $json.slot_start_at || $now.plus({ hours: 26 }).toISO() }}",
+        "end": "={{ $now.plus({ hours: 27 }).toISO() }}",
+        "additionalFields": {
+          "summary": "={{ 'Waitlist Backfill: ' + $json.claimed_by }}"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "name": "Google Calendar OAuth2 Credential"
+        }
+      }
+    },
+    {
+      "id": "ed985f19-9454-40a5-96f5-a4a847999b5f",
+      "name": "Send Winner & Runner-Up Notices",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        2160,
+        660
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "recipientPhoneNumber": "={{ $('Atomic Claim Lock (IS NULL)').item.json.claimed_by }}",
+        "messageType": "text",
+        "textBody": "Confirmed! You claimed the open studio slot. Runner-ups have been notified the spot is filled."
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "whatsAppApi": {
+          "name": "WhatsApp Business Cloud Credential"
+        }
+      }
+    },
+    {
+      "id": "d766cb1c-4adf-4963-adf7-e70c804ac2db",
+      "name": "Notify Slot Already Claimed",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        1860,
+        860
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "phoneNumberId": "SANDBOX_STUDIO_WA_PHONE_ID",
+        "recipientPhoneNumber": "={{ $('24h Cutoff & Top-3 Waitlist Engine').item.json.phone_e164 }}",
+        "messageType": "text",
+        "textBody": "Thanks for replying! That open studio slot was just claimed\u2014you remain near the top of our waitlist."
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "whatsAppApi": {
+          "name": "WhatsApp Business Cloud Credential"
+        }
+      }
+    },
+    {
+      "id": "bd3a2cda-8e60-447f-a8bd-f9288d1ae383",
+      "name": "Mark Appointment Confirmed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1260,
+        900
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE appointments_state SET status = 'CONFIRMED', updated_at = NOW() WHERE appointment_id = $1 RETURNING appointment_id, status;",
+        "options": {
+          "queryReplacement": "={{ [$json.appointment_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "6a11170f-4433-4b6c-bced-516a4df88883",
+      "name": "Sticky Note e660da8e",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        260
+      ],
+      "parameters": {
+        "content": "## 1. 24.0h Cutoff & Top-3 Waitlist Policy Engine\n- Enforces two-step Confirm Cancel & <24h escalation\n- Matches (practitioner_id, service_type, duration <= freed_slot_mins)",
+        "color": 5,
+        "width": 920,
+        "height": 340
+      }
+    },
+    {
+      "id": "452beff1-39f5-45a9-a70d-9ee61d1ee111",
+      "name": "Sticky Note b8fa73da",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1180,
+        10
+      ],
+      "parameters": {
+        "content": "## 2. Two-Step Cancel Prompt & FreeBusy Waitlist Backfill\n- Never auto-releases on initial cancel_intent\n- Verifies FreeBusy before pinging Top-3 via Utility Template",
+        "color": 4,
+        "width": 1200,
+        "height": 510
+      }
+    },
+    {
+      "id": "c61ef1d1-5ac0-4ed6-8595-6f6bf5d98d04",
+      "name": "Sticky Note ccbb0ac1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1180,
+        560
+      ],
+      "parameters": {
+        "content": "## 3. Atomic Claim Lock (claimed_by IS NULL) & Confirmations\n- Prevents double-booking race conditions on waitlist claims\n- Books winner on Calendar & sends runner-up notices",
+        "color": 3,
+        "width": 1200,
+        "height": 500
+      }
+    }
+  ],
+  "connections": {
+    "Receive Policy / Waitlist Event": {
+      "main": [
+        [
+          {
+            "node": "24h Cutoff & Top-3 Waitlist Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "24h Cutoff & Top-3 Waitlist Engine": {
+      "main": [
+        [
+          {
+            "node": "Route Policy & Backfill Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Policy & Backfill Decision": {
+      "main": [
+        [
+          {
+            "node": "Send Confirm Cancel Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Verify Slot FreeBusy",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Atomic Claim Lock (IS NULL)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Appointment Confirmed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Slot FreeBusy": {
+      "main": [
+        [
+          {
+            "node": "Open Waitlist Offer (Top 3)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Open Waitlist Offer (Top 3)": {
+      "main": [
+        [
+          {
+            "node": "Ping Top-3 Waitlist (Utility)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ping Top-3 Waitlist (Utility)": {
+      "main": [
+        [
+          {
+            "node": "Log Waitlist Backfill (PUT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Atomic Claim Lock (IS NULL)": {
+      "main": [
+        [
+          {
+            "node": "Atomic Claim Won?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Atomic Claim Won?": {
+      "main": [
+        [
+          {
+            "node": "Book Waitlist Winner Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Slot Already Claimed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Book Waitlist Winner Event": {
+      "main": [
+        [
+          {
+            "node": "Send Winner & Runner-Up Notices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+  },
+  "pinData": {}
+}

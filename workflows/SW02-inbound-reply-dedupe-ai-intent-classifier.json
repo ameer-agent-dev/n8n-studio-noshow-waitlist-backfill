@@ -1,0 +1,451 @@
+{
+  "name": "S4-SW02: Inbound Reply Dedupe & AI Intent Classifier",
+  "active": false,
+  "nodes": [
+    {
+      "id": "6539fc32-0d26-4c63-9757-755c56021af9",
+      "name": "Receive Studio Inbound Reply",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        320
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "message_id",
+              "type": "string"
+            },
+            {
+              "name": "from_phone",
+              "type": "string"
+            },
+            {
+              "name": "body_text",
+              "type": "string"
+            },
+            {
+              "name": "channel",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "361940cf-eca1-4aa8-9b4d-3e34a086369f",
+      "name": "E.164, PII Scrub & Keyword Bypass",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        540,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const crypto = require('crypto');\nconst req = $input.first()?.json || {};\nconst digits = String(req.from_phone || '').replace(/\\D/g, '');\nconst phoneE164 = digits.length === 10 ? ('+1' + digits) : (digits ? '+' + digits : '');\nconst phoneHash = crypto.createHash('sha256').update(phoneE164 || 'unknown').digest('hex');\nconst rawText = String(req.body_text || '').trim();\nconst scrubbed = rawText\n  .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')\n  .replace(/\\+?\\d[\\d\\s()-]{7,}\\d/g, '[REDACTED_PHONE]')\n  .replace(/\\b\\d{12,19}\\b/g, '[REDACTED_CARD]');\nlet bypassLlm = false;\nlet intent = 'needs_llm';\nlet isOptOut = false;\nif (/^(stop|unsubscribe|opt\\s*out|cancel\\s*all)$/i.test(rawText)) {\n  bypassLlm = true;\n  intent = 'opt_out';\n  isOptOut = true;\n} else if (/^confirm\\s+cancel$/i.test(rawText)) {\n  bypassLlm = true;\n  intent = 'confirm_cancel';\n} else if (/^(claim|yes\\s*claim|book\\s*slot)(\\s+\\S+)?$/i.test(rawText)) {\n  bypassLlm = true;\n  intent = 'claim_waitlist';\n} else if (/^(confirm|confirmed|yes|y)$/i.test(rawText)) {\n  bypassLlm = true;\n  intent = 'confirm';\n}\nreturn [{\n  json: {\n    message_id: String(req.message_id || ('MSG-' + phoneHash.slice(0, 10))),\n    channel: String(req.channel || 'whatsapp'),\n    phone_e164: phoneE164,\n    phone_hash: phoneHash,\n    scrubbed_text: scrubbed,\n    bypass_llm: bypassLlm,\n    intent,\n    is_opt_out: isOptOut,\n  },\n}];"
+      },
+      "notes": "Why Code: Normalizes phone to E.164, hashes phone_hash, scrubs PII, and deterministically bypasses LLM for STOP, Confirm Cancel, CLAIM, and CONFIRM keywords."
+    },
+    {
+      "id": "038a2de0-9e39-4847-bfbb-d42625de39b4",
+      "name": "Dedupe Msg, Opt-Out & Lookup",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        860,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO inbound_messages (message_id, phone_hash, channel, intent)\n  VALUES ($1, $2, $3, $4)\n  ON CONFLICT (message_id) DO NOTHING\n  RETURNING message_id\n),\nopt AS (\n  INSERT INTO sms_opt_outs (phone_e164, source_message_id)\n  SELECT $5, $1 WHERE $6::boolean = TRUE\n  ON CONFLICT (phone_e164) DO NOTHING\n  RETURNING phone_e164\n)\nSELECT EXISTS(SELECT 1 FROM ins) AS is_new_message,\n       $6::boolean AS opted_out_recorded,\n       (SELECT row_to_json(a) FROM appointments_state a WHERE a.phone_e164 = $5 AND a.status IN ('BOOKED','CONFIRMED') ORDER BY a.start_at ASC LIMIT 1) AS active_appointment,\n       (SELECT row_to_json(w) FROM waitlist_offers w WHERE w.status = 'OPEN' AND w.expires_at > NOW() ORDER BY w.created_at DESC LIMIT 1) AS open_offer;",
+        "options": {
+          "queryReplacement": "={{ [$json.message_id, $json.phone_hash, $json.channel, $json.intent, $json.phone_e164, $json.is_opt_out] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "PostgreSQL Credential"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "f154834f-28d0-4220-ac90-4c2be05929a6",
+      "name": "Deterministic Token? (Bypass LLM)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1180,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bp1",
+              "leftValue": "={{ Boolean($('E.164, PII Scrub & Keyword Bypass').item.json.bypass_llm) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "c5e45b15-bac8-4633-97e4-bb789d6fdaff",
+      "name": "Return Deterministic Intent",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "in1",
+              "name": "intent",
+              "value": "={{ $('E.164, PII Scrub & Keyword Bypass').item.json.intent }}",
+              "type": "string"
+            },
+            {
+              "id": "bp1",
+              "name": "llm_bypassed",
+              "value": "={{ true }}",
+              "type": "boolean"
+            },
+            {
+              "id": "ph1",
+              "name": "phone_e164",
+              "value": "={{ $('E.164, PII Scrub & Keyword Bypass').item.json.phone_e164 }}",
+              "type": "string"
+            },
+            {
+              "id": "oo1",
+              "name": "opted_out_recorded",
+              "value": "={{ Boolean($('E.164, PII Scrub & Keyword Bypass').item.json.is_opt_out) }}",
+              "type": "boolean"
+            },
+            {
+              "id": "ap1",
+              "name": "active_appointment",
+              "value": "={{ $('Dedupe Msg, Opt-Out & Lookup').item.json.active_appointment || {} }}",
+              "type": "object"
+            },
+            {
+              "id": "of1",
+              "name": "open_offer",
+              "value": "={{ $('Dedupe Msg, Opt-Out & Lookup').item.json.open_offer || {} }}",
+              "type": "object"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "2e719697-afa5-46f4-9bfc-85f3b20ef6eb",
+      "name": "Classify Free-Text Reply",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        1540,
+        440
+      ],
+      "parameters": {
+        "promptType": "define",
+        "hasOutputParser": true,
+        "text": "={{ $('E.164, PII Scrub & Keyword Bypass').item.json.scrubbed_text }}",
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "message": "Classify this non-HIPAA wellness/salon/Pilates studio client reply into one of: confirm, reschedule_request, cancel_intent, running_late, service_question, ambiguous. Draft a warm, concise 1-sentence reply. Never confirm a cancellation or book a slot directly."
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "26cc1570-8a5b-4349-bdd3-1a39940be8c6",
+      "name": "OpenAI Reply Classifier",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        1480,
+        680
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4o-mini"
+        },
+        "options": {
+          "temperature": 0,
+          "timeout": 10000,
+          "maxRetries": 2
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "name": "OpenAI API Credential"
+        }
+      }
+    },
+    {
+      "id": "939bacdb-f1b9-4845-a4e4-efd264891a6c",
+      "name": "Enforce Reply Intent Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1720,
+        680
+      ],
+      "parameters": {
+        "schemaType": "manual",
+        "autoFix": false,
+        "inputSchema": "{\"type\":\"object\",\"properties\":{\"intent\":{\"type\":\"string\",\"enum\":[\"confirm\",\"reschedule_request\",\"cancel_intent\",\"running_late\",\"service_question\",\"ambiguous\"]},\"confidence\":{\"type\":\"number\"},\"draft_reply\":{\"type\":\"string\"}},\"required\":[\"intent\",\"confidence\",\"draft_reply\"]}"
+      }
+    },
+    {
+      "id": "6bdccca1-ef59-4208-9283-ae346a729c4b",
+      "name": "Return AI Classified Intent",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1920,
+        380
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "in2",
+              "name": "intent",
+              "value": "={{ $json.output?.intent || 'ambiguous' }}",
+              "type": "string"
+            },
+            {
+              "id": "cf2",
+              "name": "confidence",
+              "value": "={{ Number($json.output?.confidence || 0) }}",
+              "type": "number"
+            },
+            {
+              "id": "dr2",
+              "name": "draft_reply",
+              "value": "={{ $json.output?.draft_reply || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "bp2",
+              "name": "llm_bypassed",
+              "value": "={{ false }}",
+              "type": "boolean"
+            },
+            {
+              "id": "ph2",
+              "name": "phone_e164",
+              "value": "={{ $('E.164, PII Scrub & Keyword Bypass').item.json.phone_e164 }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "40a1a4e2-492e-453e-a24b-4f38b534f025",
+      "name": "Return Ambiguous Fallback",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1920,
+        580
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "in3",
+              "name": "intent",
+              "value": "ambiguous",
+              "type": "string"
+            },
+            {
+              "id": "bp3",
+              "name": "llm_bypassed",
+              "value": "={{ false }}",
+              "type": "boolean"
+            },
+            {
+              "id": "ph3",
+              "name": "phone_e164",
+              "value": "={{ $('E.164, PII Scrub & Keyword Bypass').item.json.phone_e164 }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "8ff44f64-ede5-4c86-bca2-2618f68a4f97",
+      "name": "Sticky Note d8ec658a",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        140
+      ],
+      "parameters": {
+        "content": "## 1. Dedupe, Opt-Out & Deterministic Keyword Bypass\n- Bypasses LLM completely for STOP, Confirm Cancel, CLAIM & CONFIRM\n- Upserts sms_opt_outs and deduplicates message_id in Postgres",
+        "color": 5,
+        "width": 1180,
+        "height": 340
+      }
+    },
+    {
+      "id": "737150ea-eb9f-44bc-a3de-be88c7faedb1",
+      "name": "Sticky Note 821ec2d9",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1420,
+        80
+      ],
+      "parameters": {
+        "content": "## 2. Stripped Free-Text AI Classification (AI Boundary)\n- Temp 0, 10s timeout; falls back to ambiguous on error\n- Never triggers calendar release or slot claim directly",
+        "color": 6,
+        "width": 720,
+        "height": 720
+      }
+    }
+  ],
+  "connections": {
+    "Receive Studio Inbound Reply": {
+      "main": [
+        [
+          {
+            "node": "E.164, PII Scrub & Keyword Bypass",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "E.164, PII Scrub & Keyword Bypass": {
+      "main": [
+        [
+          {
+            "node": "Dedupe Msg, Opt-Out & Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe Msg, Opt-Out & Lookup": {
+      "main": [
+        [
+          {
+            "node": "Deterministic Token? (Bypass LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deterministic Token? (Bypass LLM)": {
+      "main": [
+        [
+          {
+            "node": "Return Deterministic Intent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classify Free-Text Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Free-Text Reply": {
+      "main": [
+        [
+          {
+            "node": "Return AI Classified Intent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Ambiguous Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Reply Classifier": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Classify Free-Text Reply",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enforce Reply Intent Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Classify Free-Text Reply",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
+  },
+  "pinData": {}
+}
