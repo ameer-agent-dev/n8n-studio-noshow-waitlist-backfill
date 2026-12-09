@@ -3,13 +3,60 @@
   "active": false,
   "nodes": [
     {
+      "id": "9e19aee5-fa91-53dd-b226-3dd721a7c5df",
+      "name": "Workflow Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -704,
+        0
+      ],
+      "parameters": {
+        "content": "## S4-SW04: Front-Desk Escalation and Approval Handler\n\n### How it works\n\nBuilt for non-HIPAA appointment studio reminder scheduling, two-step cancel confirmation, and race-free Top-3 waitlist backfilling. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Create Escalation Ticket and 24h Manual Pause: Opens ticket in Postgres and pauses auto-reminders 24h. Posts Slack Block Kit card with Gmail fallback.\n2. Atomic Front-Desk Resolution and Waitlist Handoff: Locks OPEN to RESOLVED atomically to prevent double clicks. Triggers SW03 waitlist backfill or sends client WA + updates Slack.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision appointments_state, inbound_messages, outbound_queue, waitlist_offers, patient_cooldowns, sms_opt_outs, escalation_tickets, workflow_heartbeats.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Google Calendar OAuth2, WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a cancel request 30 hours out to verify the two-step Confirm Cancel prompt, a late cancel under 24 hours, and a STOP opt-out that bypasses OpenAI.\n\n### Customization\n\n- Edit studio quiet hours (08:00 to 20:00), the 24-hour cancellation cutoff, or the 14-day inbound log retention window in the policy Code and SQL nodes.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "width": 592,
+        "height": 992
+      }
+    },
+    {
+      "id": "c4c086ab-219b-51ac-bb9b-fb0941642430",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "content": "## 1. Create Escalation Ticket and 24h Manual Pause\n\nOpens ticket in Postgres and pauses auto-reminders 24h. Posts Slack Block Kit card with Gmail fallback.",
+        "width": 1248,
+        "height": 608,
+        "color": 7
+      }
+    },
+    {
+      "id": "b0b821ef-6fc3-536d-aced-c2cca0289e3e",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1296,
+        0
+      ],
+      "parameters": {
+        "content": "## 2. Atomic Front-Desk Resolution and Waitlist Handoff\n\nLocks OPEN to RESOLVED atomically to prevent double clicks. Triggers SW03 waitlist backfill or sends client WA + updates Slack.",
+        "width": 992,
+        "height": 608,
+        "color": 7
+      }
+    },
+    {
       "id": "d50395f9-4014-4191-827f-12751ea201bd",
       "name": "Receive Escalation or Action",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1.3,
       "position": [
-        240,
-        340
+        64,
+        192
       ],
       "parameters": {
         "inputSource": "workflowInputs",
@@ -73,8 +120,8 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.5,
       "position": [
-        560,
-        340
+        320,
+        192
       ],
       "parameters": {
         "mode": "rules",
@@ -138,12 +185,12 @@
     },
     {
       "id": "3d9a1683-9dbc-4448-9dcd-c92ae5fd4f71",
-      "name": "Create Ticket & 24h Manual Pause",
+      "name": "Create Ticket and 24h Manual Pause",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
-        920,
-        200
+        576,
+        192
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -152,23 +199,18 @@
           "queryReplacement": "={{ [$json.ticket_id, $json.appointment_id, $json.phone_e164, $json.reason, $json.summary_text] }}"
         }
       },
-      "credentials": {
-        "postgres": {
-          "name": "PostgreSQL Credential"
-        }
-      },
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000
     },
     {
       "id": "5f3578ec-9c13-4a58-a4fc-87453d1e0031",
-      "name": "Post Front-Desk Escalation Card",
+      "name": "POST Front-Desk Escalation Card",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
-        1240,
-        200
+        832,
+        192
       ],
       "parameters": {
         "resource": "message",
@@ -186,12 +228,7 @@
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput",
-      "credentials": {
-        "slackApi": {
-          "name": "Slack API Credential"
-        }
-      }
+      "onError": "continueErrorOutput"
     },
     {
       "id": "b7bdfec0-825e-43fc-a198-3e2fd38a7e96",
@@ -199,8 +236,8 @@
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.2,
       "position": [
-        1580,
-        280
+        1088,
+        416
       ],
       "parameters": {
         "resource": "message",
@@ -213,12 +250,7 @@
       },
       "retryOnFail": true,
       "maxTries": 2,
-      "waitBetweenTries": 3000,
-      "credentials": {
-        "gmailOAuth2": {
-          "name": "Gmail OAuth2 Credential"
-        }
-      }
+      "waitBetweenTries": 3000
     },
     {
       "id": "24d76738-55d7-41a4-a6af-64ac826ea5c2",
@@ -226,8 +258,8 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
-        920,
-        680
+        1360,
+        416
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -236,23 +268,18 @@
           "queryReplacement": "={{ [$json.ticket_id, $json.staff_user || 'frontdesk'] }}"
         }
       },
-      "credentials": {
-        "postgres": {
-          "name": "PostgreSQL Credential"
-        }
-      },
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000
     },
     {
       "id": "7dcf2713-7c45-47f8-a15b-573bb371841d",
-      "name": "Release Slot to Waitlist?",
+      "name": "Release Slot to Waitlist",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        1240,
-        680
+        1616,
+        192
       ],
       "parameters": {
         "conditions": {
@@ -279,12 +306,12 @@
     },
     {
       "id": "7ecfa5d1-8360-4135-a2dc-6a0032530bb5",
-      "name": "Trigger Waitlist Backfill (SW03)",
+      "name": "Trigger Waitlist Backfill SW03",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.4,
       "position": [
-        1580,
-        620
+        1872,
+        192
       ],
       "parameters": {
         "source": "database",
@@ -409,8 +436,8 @@
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
-        1920,
-        720
+        2128,
+        192
       ],
       "parameters": {
         "resource": "message",
@@ -422,12 +449,7 @@
       },
       "retryOnFail": true,
       "maxTries": 2,
-      "waitBetweenTries": 3000,
-      "credentials": {
-        "slackApi": {
-          "name": "Slack API Credential"
-        }
-      }
+      "waitBetweenTries": 3000
     },
     {
       "id": "8a49d1bf-8887-4459-8465-819e458625b0",
@@ -435,8 +457,8 @@
       "type": "n8n-nodes-base.whatsApp",
       "typeVersion": 1.1,
       "position": [
-        1580,
-        840
+        1872,
+        416
       ],
       "parameters": {
         "resource": "message",
@@ -448,44 +470,29 @@
       },
       "retryOnFail": true,
       "maxTries": 2,
-      "waitBetweenTries": 3000,
-      "credentials": {
-        "whatsAppApi": {
-          "name": "WhatsApp Business Cloud Credential"
-        }
-      }
+      "waitBetweenTries": 3000
     },
     {
-      "id": "36075708-1b2a-4019-b83b-40e00b5de2ab",
-      "name": "Sticky Note be820724",
-      "type": "n8n-nodes-base.stickyNote",
+      "id": "c71c01cf-c6dc-5cd3-abe6-40cd06cd3248",
+      "name": "Ignore Unmatched Route",
+      "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        180,
-        80
+        1360,
+        192
       ],
-      "parameters": {
-        "content": "## 1. Create Escalation Ticket & 24h Manual Pause\n- Opens ticket in Postgres & pauses auto-reminders 24h\n- Posts Slack Block Kit card with Gmail fallback",
-        "color": 3,
-        "width": 1620,
-        "height": 380
-      }
+      "parameters": {}
     },
     {
-      "id": "ac528a3d-cf46-4a27-bba7-7d6a5546721f",
-      "name": "Sticky Note cbd8f1f0",
-      "type": "n8n-nodes-base.stickyNote",
+      "id": "e51638b1-1bb3-5928-bec5-950cc3a8f3e8",
+      "name": "Complete Delivery Step",
+      "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        840,
-        500
+        1088,
+        192
       ],
-      "parameters": {
-        "content": "## 2. Atomic Front-Desk Resolution & Waitlist Handoff\n- Locks OPEN -> RESOLVED atomically to prevent double clicks\n- Triggers SW03 waitlist backfill or sends client WA + updates Slack",
-        "color": 4,
-        "width": 1300,
-        "height": 480
-      }
+      "parameters": {}
     }
   ],
   "connections": {
@@ -504,7 +511,7 @@
       "main": [
         [
           {
-            "node": "Create Ticket & 24h Manual Pause",
+            "node": "Create Ticket and 24h Manual Pause",
             "type": "main",
             "index": 0
           }
@@ -515,23 +522,36 @@
             "type": "main",
             "index": 0
           }
-        ]
-      ]
-    },
-    "Create Ticket & 24h Manual Pause": {
-      "main": [
+        ],
         [
           {
-            "node": "Post Front-Desk Escalation Card",
+            "node": "Ignore Unmatched Route",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Post Front-Desk Escalation Card": {
+    "Create Ticket and 24h Manual Pause": {
       "main": [
-        [],
+        [
+          {
+            "node": "POST Front-Desk Escalation Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Front-Desk Escalation Card": {
+      "main": [
+        [
+          {
+            "node": "Complete Delivery Step",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Send 30m Escalation Email Fallback",
@@ -545,18 +565,18 @@
       "main": [
         [
           {
-            "node": "Release Slot to Waitlist?",
+            "node": "Release Slot to Waitlist",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Release Slot to Waitlist?": {
+    "Release Slot to Waitlist": {
       "main": [
         [
           {
-            "node": "Trigger Waitlist Backfill (SW03)",
+            "node": "Trigger Waitlist Backfill SW03",
             "type": "main",
             "index": 0
           }
@@ -570,7 +590,7 @@
         ]
       ]
     },
-    "Trigger Waitlist Backfill (SW03)": {
+    "Trigger Waitlist Backfill SW03": {
       "main": [
         [
           {
@@ -598,5 +618,7 @@
     "availableInMCP": true,
     "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
   },
-  "pinData": {}
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
 }

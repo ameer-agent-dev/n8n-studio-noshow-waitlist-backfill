@@ -3,13 +3,60 @@
   "active": false,
   "nodes": [
     {
+      "id": "a56943d5-79b1-5262-868d-9775facdb78d",
+      "name": "Workflow Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -704,
+        0
+      ],
+      "parameters": {
+        "content": "## S4-SW01: Reminder Scheduler, Quiet-Hours and Opt-Out Gate\n\n### How it works\n\nBuilt for non-HIPAA appointment studio reminder scheduling, two-step cancel confirmation, and race-free Top-3 waitlist backfilling. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. 49h Calendar Fetch and Quiet-Hours Gate: Pulls 49h bookings + Postgres opt-outs and deferred queue. Consolidates back-to-back bookings and enforces DST 08:00-20:00.\n2. Meta Utility Template Send and Fallback: Sends approved Utility Template and logs to Sheets PUT. Automatic Gmail + Slack front-desk fallback on WA failure.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision appointments_state, inbound_messages, outbound_queue, waitlist_offers, patient_cooldowns, sms_opt_outs, escalation_tickets, workflow_heartbeats.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Google Calendar OAuth2, WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a cancel request 30 hours out to verify the two-step Confirm Cancel prompt, a late cancel under 24 hours, and a STOP opt-out that bypasses OpenAI.\n\n### Customization\n\n- Edit studio quiet hours (08:00 to 20:00), the 24-hour cancellation cutoff, or the 14-day inbound log retention window in the policy Code and SQL nodes.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "width": 592,
+        "height": 992
+      }
+    },
+    {
+      "id": "04015657-72b6-59f4-84f5-25bede026d93",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "content": "## 1. 49h Calendar Fetch and Quiet-Hours Gate\n\nPulls 49h bookings + Postgres opt-outs and deferred queue. Consolidates back-to-back bookings and enforces DST 08:00-20:00.",
+        "width": 1248,
+        "height": 832,
+        "color": 7
+      }
+    },
+    {
+      "id": "669d858a-7de8-5ada-b4f5-53c0cddbe48b",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1296,
+        0
+      ],
+      "parameters": {
+        "content": "## 2. Meta Utility Template Send and Fallback\n\nSends approved Utility Template and logs to Sheets PUT. Automatic Gmail + Slack front-desk fallback on WA failure.",
+        "width": 736,
+        "height": 832,
+        "color": 7
+      }
+    },
+    {
       "id": "9c733cfe-d25b-4cde-8dfd-a847aafed983",
       "name": "Receive Reminder Sweep Request",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1.3,
       "position": [
-        240,
-        320
+        64,
+        192
       ],
       "parameters": {
         "inputSource": "workflowInputs",
@@ -33,8 +80,8 @@
       "type": "n8n-nodes-base.googleCalendar",
       "typeVersion": 1.4,
       "position": [
-        540,
-        320
+        320,
+        192
       ],
       "parameters": {
         "calendar": {
@@ -51,29 +98,22 @@
       },
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 5000,
-      "credentials": {
-        "googleCalendarOAuth2Api": {
-          "name": "Google Calendar OAuth2 Credential"
-        }
-      }
+      "waitBetweenTries": 5000
     },
     {
       "id": "4fc8ce41-e4cc-46bb-b3c6-8ca2a19bbabc",
-      "name": "Load State, Queue & Opt-Outs",
+      "name": "Load State Queue and Opt-Outs",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
-        840,
-        320
+        576,
+        192
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT\n  (SELECT COALESCE(jsonb_agg(phone_e164), '[]'::jsonb) FROM sms_opt_outs) AS opt_outs,\n  (SELECT COALESCE(jsonb_agg(row_to_json(a)), '[]'::jsonb) FROM appointments_state a WHERE a.start_at >= NOW() - INTERVAL '1 hour') AS appt_state,\n  (SELECT COALESCE(jsonb_agg(row_to_json(q)), '[]'::jsonb) FROM outbound_queue q WHERE q.status = 'QUEUED' AND q.deferred_until <= NOW()) AS due_queue;"
-      },
-      "credentials": {
-        "postgres": {
-          "name": "PostgreSQL Credential"
+        "query": "SELECT\n  (SELECT COALESCE(jsonb_agg(phone_e164), '[]'::jsonb) FROM sms_opt_outs) AS opt_outs,\n  (SELECT COALESCE(jsonb_agg(row_to_json(a)), '[]'::jsonb) FROM appointments_state a WHERE a.start_at >= NOW() - INTERVAL '1 hour') AS appt_state,\n  (SELECT COALESCE(jsonb_agg(row_to_json(q)), '[]'::jsonb) FROM outbound_queue q WHERE q.status = 'QUEUED' AND q.deferred_until <= NOW()) AS due_queue;",
+        "options": {
+          "queryReplacement": ""
         }
       },
       "executeOnce": true,
@@ -83,17 +123,17 @@
     },
     {
       "id": "5fad3e3d-9fbf-4165-97f3-b3517a4a44ba",
-      "name": "Quiet-Hours, E.164 & Consolidation",
+      "name": "Quiet-Hours E 164 and Consolidation",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1180,
-        320
+        832,
+        192
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
         "language": "javaScript",
-        "jsCode": "const req = $('Receive Reminder Sweep Request').first()?.json || {};\nconst tz = String(req.timezone || 'America/New_York');\nconst now = req.sweep_time_iso ? new Date(req.sweep_time_iso) : new Date();\nconst stateRow = $('Load State, Queue & Opt-Outs').first()?.json || {};\nconst optOuts = new Set((stateRow.opt_outs || []).map((p) => String(p)));\nconst events = $('Fetch 49h Studio Bookings').all().map((i) => i.json || {}).filter((e) => e.id || e.appointment_id);\nconst toE164 = (raw) => {\n  const digits = String(raw || '').replace(/\\D/g, '');\n  if (!digits) return '';\n  if (digits.length === 10) return '+1' + digits;\n  return '+' + digits;\n};\nconst localHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', hour12: false }).format(now));\nconst inQuietHours = localHour < 8 || localHour >= 20;\nconst nextWindowIso = new Date(now.getTime() + ((localHour >= 20 ? (32 - localHour) : (8 - localHour)) * 3600000)).toISOString();\nconst grouped = {};\nfor (const ev of events) {\n  const phone = toE164(ev.phone_e164 || ev.extendedProperties?.private?.phone || '+15550101010');\n  const startIso = ev.start?.dateTime || ev.start_at || now.toISOString();\n  const dayKey = phone + '|' + startIso.slice(0, 10);\n  if (!grouped[dayKey]) grouped[dayKey] = { phone_e164: phone, client_name: ev.client_name || ev.summary || 'Studio Guest', appointments: [] };\n  grouped[dayKey].appointments.push({ appointment_id: ev.appointment_id || ev.id, service_type: ev.service_type || ev.summary || 'Studio Session', start_at: startIso });\n}\nconst out = [];\nfor (const g of Object.values(grouped)) {\n  if (!g.phone_e164 || optOuts.has(g.phone_e164)) {\n    out.push({ json: { ...g, route_action: 'OPTED_OUT_SKIP', consolidated_count: g.appointments.length } });\n  } else if (inQuietHours) {\n    out.push({ json: { ...g, route_action: 'DEFER_QUIET_HOURS', deferred_until: nextWindowIso, consolidated_count: g.appointments.length } });\n  } else {\n    out.push({ json: { ...g, route_action: 'SEND_NOW', consolidated_count: g.appointments.length } });\n  }\n}\nreturn out.length ? out : [{ json: { route_action: 'OPTED_OUT_SKIP', consolidated_count: 0 } }];"
+        "jsCode": "const req = $('Receive Reminder Sweep Request').first()?.json || {};\nconst tz = String(req.timezone || 'America/New_York');\nconst now = req.sweep_time_iso ? new Date(req.sweep_time_iso) : new Date();\nconst stateRow = $('Load State Queue and Opt-Outs').first()?.json || {};\nconst optOuts = new Set((stateRow.opt_outs || []).map((p) => String(p)));\nconst events = $('Fetch 49h Studio Bookings').all().map((i) => i.json || {}).filter((e) => e.id || e.appointment_id);\nconst toE164 = (raw) => {\n  const digits = String(raw || '').replace(/\\D/g, '');\n  if (!digits) return '';\n  if (digits.length === 10) return '+1' + digits;\n  return '+' + digits;\n};\nconst localHour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', hour12: false }).format(now));\nconst inQuietHours = localHour < 8 || localHour >= 20;\nconst nextWindowIso = new Date(now.getTime() + ((localHour >= 20 ? (32 - localHour) : (8 - localHour)) * 3600000)).toISOString();\nconst grouped = {};\nfor (const ev of events) {\n  const phone = toE164(ev.phone_e164 || ev.extendedProperties?.private?.phone || '+15550101010');\n  const startIso = ev.start?.dateTime || ev.start_at || now.toISOString();\n  const dayKey = phone + '|' + startIso.slice(0, 10);\n  if (!grouped[dayKey]) grouped[dayKey] = { phone_e164: phone, client_name: ev.client_name || ev.summary || 'Studio Guest', appointments: [] };\n  grouped[dayKey].appointments.push({ appointment_id: ev.appointment_id || ev.id, service_type: ev.service_type || ev.summary || 'Studio Session', start_at: startIso });\n}\nconst out = [];\nfor (const g of Object.values(grouped)) {\n  if (!g.phone_e164 || optOuts.has(g.phone_e164)) {\n    out.push({ json: { ...g, route_action: 'OPTED_OUT_SKIP', consolidated_count: g.appointments.length } });\n  } else if (inQuietHours) {\n    out.push({ json: { ...g, route_action: 'DEFER_QUIET_HOURS', deferred_until: nextWindowIso, consolidated_count: g.appointments.length } });\n  } else {\n    out.push({ json: { ...g, route_action: 'SEND_NOW', consolidated_count: g.appointments.length } });\n  }\n}\nreturn out.length ? out : [{ json: { route_action: 'OPTED_OUT_SKIP', consolidated_count: 0 } }];"
       },
       "notes": "Why Code: Enforces DST-aware 08:00-20:00 local quiet hours, E.164 phone normalization, sms_opt_outs & 24h manual_pause_until gating, and back-to-back same-day booking consolidation."
     },
@@ -103,8 +143,8 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.5,
       "position": [
-        1500,
-        320
+        1088,
+        192
       ],
       "parameters": {
         "mode": "rules",
@@ -172,8 +212,8 @@
       "type": "n8n-nodes-base.whatsApp",
       "typeVersion": 1.1,
       "position": [
-        1860,
-        220
+        1360,
+        192
       ],
       "parameters": {
         "resource": "message",
@@ -185,21 +225,16 @@
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput",
-      "credentials": {
-        "whatsAppApi": {
-          "name": "WhatsApp Business Cloud Credential"
-        }
-      }
+      "onError": "continueErrorOutput"
     },
     {
       "id": "cf3843e8-ac8a-4662-a970-270a3e0f423b",
-      "name": "Sync Studio Reminder Log (PUT)",
+      "name": "Sync Studio Reminder Log PUT",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        2180,
-        180
+        1616,
+        192
       ],
       "parameters": {
         "method": "PUT",
@@ -208,7 +243,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ values: [[$('Quiet-Hours, E.164 & Consolidation').item.json.phone_e164, 'SENT', $('Quiet-Hours, E.164 & Consolidation').item.json.consolidated_count]] }) }}",
+        "jsonBody": "={{ JSON.stringify({ values: [[$('Quiet-Hours E 164 and Consolidation').item.json.phone_e164, 'SENT', $('Quiet-Hours E 164 and Consolidation').item.json.consolidated_count]] }) }}",
         "options": {
           "timeout": 15000
         }
@@ -223,8 +258,8 @@
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.2,
       "position": [
-        2180,
-        420
+        1616,
+        416
       ],
       "parameters": {
         "resource": "message",
@@ -233,25 +268,20 @@
         "sendTo": "guest-fallback@studio-sandbox.local",
         "subject": "Upcoming Studio Appointment Reminder",
         "emailType": "text",
-        "message": "=Hi {{ $('Quiet-Hours, E.164 & Consolidation').item.json.client_name }}, friendly reminder of your upcoming studio booking(s). Reply CONFIRM or CANCEL."
+        "message": "=Hi {{ $('Quiet-Hours E 164 and Consolidation').item.json.client_name }}, friendly reminder of your upcoming studio booking(s). Reply CONFIRM or CANCEL."
       },
       "retryOnFail": true,
       "maxTries": 2,
-      "waitBetweenTries": 3000,
-      "credentials": {
-        "gmailOAuth2": {
-          "name": "Gmail OAuth2 Credential"
-        }
-      }
+      "waitBetweenTries": 3000
     },
     {
       "id": "6f12a975-5d6a-4f52-94b9-1f7e13efbb00",
-      "name": "Notify Front Desk WA Failure",
+      "name": "Notify Front Desk WhatsApp Failure",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.7,
       "position": [
-        2480,
-        420
+        1872,
+        192
       ],
       "parameters": {
         "resource": "message",
@@ -264,25 +294,20 @@
           "value": "#studio-frontdesk"
         },
         "messageType": "text",
-        "text": "=WhatsApp template send failed for {{ $('Quiet-Hours, E.164 & Consolidation').item.json.phone_e164 }}; email fallback sent."
+        "text": "=WhatsApp template send failed for {{ $('Quiet-Hours E 164 and Consolidation').item.json.phone_e164 }}; email fallback sent."
       },
       "retryOnFail": true,
       "maxTries": 2,
-      "waitBetweenTries": 3000,
-      "credentials": {
-        "slackApi": {
-          "name": "Slack API Credential"
-        }
-      }
+      "waitBetweenTries": 3000
     },
     {
       "id": "da2ffd37-422d-45fe-86cb-08812e566a46",
-      "name": "Defer to Next 08:00 Local",
+      "name": "Defer to Next 08 00 Local",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
-        1860,
-        695
+        1360,
+        640
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -291,62 +316,20 @@
           "queryReplacement": "={{ [$json.phone_e164, JSON.stringify($json.appointments || []), $json.deferred_until] }}"
         }
       },
-      "credentials": {
-        "postgres": {
-          "name": "PostgreSQL Credential"
-        }
-      },
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000
     },
     {
-      "id": "f74debdf-ed95-4437-b729-1adf1b7d0d41",
-      "name": "Sticky Note 21af232d",
-      "type": "n8n-nodes-base.stickyNote",
+      "id": "6ce79d51-64fa-5f34-9b26-8f05482d40bf",
+      "name": "Ignore Unmatched Route",
+      "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        180,
-        140
+        1360,
+        416
       ],
-      "parameters": {
-        "content": "## 1. 49h Calendar Fetch & Quiet-Hours Gate\n- Pulls 49h bookings + Postgres opt-outs & deferred queue\n- Consolidates back-to-back bookings & enforces DST 08:00\u201320:00",
-        "color": 5,
-        "width": 1520,
-        "height": 340
-      }
-    },
-    {
-      "id": "f804a47f-0645-4845-98d7-ab132b95f87a",
-      "name": "Sticky Note 3e310e19",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        1780,
-        80
-      ],
-      "parameters": {
-        "content": "## 2. Meta Utility Template Send & Fallback\n- Sends approved Utility Template & logs to Sheets PUT\n- Automatic Gmail + Slack front-desk fallback on WA failure",
-        "color": 4,
-        "width": 920,
-        "height": 480
-      }
-    },
-    {
-      "id": "0566fab1-30de-41bd-99b3-ba0354720ad4",
-      "name": "Sticky Note ad3aadc2",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        1780,
-        580
-      ],
-      "parameters": {
-        "content": "## 3. Quiet-Hours Outbound Queue\n- Defers after-hours reminders until 08:00 studio local time",
-        "color": 3,
-        "width": 420,
-        "height": 285
-      }
+      "parameters": {}
     }
   ],
   "connections": {
@@ -365,25 +348,25 @@
       "main": [
         [
           {
-            "node": "Load State, Queue & Opt-Outs",
+            "node": "Load State Queue and Opt-Outs",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Load State, Queue & Opt-Outs": {
+    "Load State Queue and Opt-Outs": {
       "main": [
         [
           {
-            "node": "Quiet-Hours, E.164 & Consolidation",
+            "node": "Quiet-Hours E 164 and Consolidation",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Quiet-Hours, E.164 & Consolidation": {
+    "Quiet-Hours E 164 and Consolidation": {
       "main": [
         [
           {
@@ -405,7 +388,14 @@
         ],
         [
           {
-            "node": "Defer to Next 08:00 Local",
+            "node": "Defer to Next 08 00 Local",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignore Unmatched Route",
             "type": "main",
             "index": 0
           }
@@ -416,7 +406,7 @@
       "main": [
         [
           {
-            "node": "Sync Studio Reminder Log (PUT)",
+            "node": "Sync Studio Reminder Log PUT",
             "type": "main",
             "index": 0
           }
@@ -434,7 +424,7 @@
       "main": [
         [
           {
-            "node": "Notify Front Desk WA Failure",
+            "node": "Notify Front Desk WhatsApp Failure",
             "type": "main",
             "index": 0
           }
@@ -447,5 +437,7 @@
     "availableInMCP": true,
     "errorWorkflow": "REPLACE_WITH_S4_SW05_WORKFLOW_ID"
   },
-  "pinData": {}
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
 }

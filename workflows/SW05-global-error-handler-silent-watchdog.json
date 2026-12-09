@@ -3,40 +3,87 @@
   "active": false,
   "nodes": [
     {
+      "id": "10d78639-999d-5953-805d-fa84ec95ae6e",
+      "name": "Workflow Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -704,
+        0
+      ],
+      "parameters": {
+        "content": "## S4-SW05: Global Error Handler and Silent Watchdog\n\n### How it works\n\nBuilt for non-HIPAA appointment studio reminder scheduling, two-step cancel confirmation, and race-free Top-3 waitlist backfilling. This workflow coordinates intake, validation, deterministic checks, and guarded downstream execution while keeping all mutations isolated from AI steps.\n\n1. Error Capture and 30-Min Daytime Watchdog: Monitors 8AM-8PM studio sweeps for >35-min missed heartbeats. Scrubs client phones/emails before SHA-256 fingerprinting.\n2. 60-Min Cooldown and Dual-Channel Alert: Stays completely silent when healthy. Posts Slack webhook with Mailpit SMTP fallback.\n\n### Setup\n\n1. Apply sql/schema.sql in PostgreSQL to provision appointments_state, inbound_messages, outbound_queue, waitlist_offers, patient_cooldowns, sms_opt_outs, escalation_tickets, workflow_heartbeats.\n2. Import SW01 through SW05 first, then bind real sub-workflow IDs and attach SW05 as the Error Workflow.\n3. Connect PostgreSQL, Google Calendar OAuth2, WhatsApp Business Cloud, Slack API, Gmail OAuth2, OpenAI API, and SMTP credentials, keeping this workflow inactive during testing.\n4. Pin a cancel request 30 hours out to verify the two-step Confirm Cancel prompt, a late cancel under 24 hours, and a STOP opt-out that bypasses OpenAI.\n\n### Customization\n\n- Edit studio quiet hours (08:00 to 20:00), the 24-hour cancellation cutoff, or the 14-day inbound log retention window in the policy Code and SQL nodes.\n- Update Slack channels, approval recipients, and error alert webhooks in the configuration nodes before activation.",
+        "width": 592,
+        "height": 976
+      }
+    },
+    {
+      "id": "89789e26-b867-54be-80b7-ffac678cd9a1",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "content": "## 1. Error Capture and 30-Min Daytime Watchdog\n\nMonitors 8AM-8PM studio sweeps for >35-min missed heartbeats. Scrubs client phones/emails before SHA-256 fingerprinting.",
+        "width": 736,
+        "height": 608,
+        "color": 7
+      }
+    },
+    {
+      "id": "6b59dcac-6674-5bcc-9476-9d061a6f1b7f",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        784,
+        0
+      ],
+      "parameters": {
+        "content": "## 2. 60-Min Cooldown and Dual-Channel Alert\n\nStays completely silent when healthy. Posts Slack webhook with Mailpit SMTP fallback.",
+        "width": 992,
+        "height": 608,
+        "color": 7
+      }
+    },
+    {
       "id": "d01a1610-4b12-40ee-985a-412e5a74deba",
       "name": "Catch Suite 4 Failure",
       "type": "n8n-nodes-base.errorTrigger",
       "typeVersion": 1,
       "position": [
-        240,
-        260
+        64,
+        192
       ],
       "parameters": {}
     },
     {
       "id": "ea6f4ad4-4235-46f1-b892-76fd30147af4",
-      "name": "Scrub PII & Normalize Event",
+      "name": "Scrub PII and Normalize Event",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        560,
-        400
+        320,
+        192
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
         "language": "javaScript",
-        "jsCode": "const item = $input.first()?.json || {};\nconst scrub = (s) => String(s || '')\n  .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')\n  .replace(/\\+?\\d[\\d\\s()-]{7,}\\d/g, '[REDACTED_PHONE]')\n  .replace(/(sk-|xoxb-|Bearer\\s+)[A-Za-z0-9._-]+/gi, '[REDACTED_SECRET]');\nconst isError = Boolean(item.execution || item.workflow);\nconst wfName = item.workflow?.name || 'S4-Heartbeat';\nconst errObj = item.execution?.error || item.trigger?.error || {};\nconst errMsg = scrub(errObj.message || (isError ? 'Unhandled Suite 4 error' : '30-min daytime heartbeat check'));\nconst nodeName = errObj.node?.name || (isError ? 'UnknownNode' : 'WatchdogCheck');\nreturn [{ json: { event_type: isError ? 'error' : 'watchdog', workflow_name: wfName, node_name: nodeName, error_message: errMsg, fingerprint_seed: wfName + '|' + nodeName + '|' + errMsg.slice(0, 120) } }];"
+        "jsCode": "const item = $input.first()?.json || {};\nconst scrub = (s) => String(s || '')\n  .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')\n  .replace(/\\+?\\d[\\d\\s()-]{7,}\\d/g, '[REDACTED_PHONE]')\n  .replace(/(sk-|xox[b]-|Bearer\\s+)[A-Za-z0-9._-]+/gi, '[REDACTED_SECRET]');\nconst isError = Boolean(item.execution || item.workflow);\nconst wfName = item.workflow?.name || 'S4-Heartbeat';\nconst errObj = item.execution?.error || item.trigger?.error || {};\nconst errMsg = scrub(errObj.message || (isError ? 'Unhandled Suite 4 error' : '30-min daytime heartbeat check'));\nconst nodeName = errObj.node?.name || (isError ? 'UnknownNode' : 'WatchdogCheck');\nreturn [{ json: { event_type: isError ? 'error' : 'watchdog', workflow_name: wfName, node_name: nodeName, error_message: errMsg, fingerprint_seed: wfName + '|' + nodeName + '|' + errMsg.slice(0, 120) } }];"
       },
       "notes": "Why Code: Normalizes Error Trigger and 30-min daytime watchdog checks, scrubbing client phones, emails, and tokens before fingerprinting."
     },
     {
       "id": "f2cb880b-8d8e-4ffa-8956-beb9f7f78a8e",
-      "name": "Watchdog 30m (8AM\u20138PM)",
+      "name": "Watchdog 30m 8AM-8PM",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.4,
       "position": [
-        240,
-        560
+        64,
+        416
       ],
       "parameters": {
         "rule": {
@@ -55,8 +102,8 @@
       "type": "n8n-nodes-base.crypto",
       "typeVersion": 2,
       "position": [
-        860,
-        400
+        576,
+        192
       ],
       "parameters": {
         "action": "hash",
@@ -68,12 +115,12 @@
     },
     {
       "id": "8c0ff315-faab-4788-97d3-79977c4cb8a3",
-      "name": "Check >35m Silence & 60m Cooldown",
+      "name": "Check Over 35m Silence and 60m Cooldown",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.8,
       "position": [
-        1180,
-        400
+        848,
+        192
       ],
       "parameters": {
         "operation": "executeQuery",
@@ -82,23 +129,18 @@
           "queryReplacement": "={{ [$json.fingerprint, $json.error_message, $json.event_type] }}"
         }
       },
-      "credentials": {
-        "postgres": {
-          "name": "PostgreSQL Credential"
-        }
-      },
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000
     },
     {
       "id": "23a3ebe2-ed14-4606-849f-574cf4f55c0d",
-      "name": "Alert Needed? (Silent Healthy)",
+      "name": "Alert Needed Silent Healthy",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        1480,
-        400
+        1104,
+        192
       ],
       "parameters": {
         "conditions": {
@@ -126,12 +168,12 @@
     },
     {
       "id": "93b41c14-333f-4170-8779-9cb928c19933",
-      "name": "Post Alert to Slack Webhook",
+      "name": "POST Alert to Slack Webhook",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        1800,
-        300
+        1360,
+        192
       ],
       "parameters": {
         "method": "POST",
@@ -140,7 +182,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ text: '[S4 Studio Watchdog] ' + $('Scrub PII & Normalize Event').item.json.workflow_name + ' :: ' + $('Scrub PII & Normalize Event').item.json.error_message }) }}",
+        "jsonBody": "={{ JSON.stringify({ text: '[S4 Studio Watchdog] ' + $('Scrub PII and Normalize Event').item.json.workflow_name + ' :: ' + $('Scrub PII and Normalize Event').item.json.error_message }) }}",
         "options": {
           "timeout": 10000
         }
@@ -156,53 +198,27 @@
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
       "position": [
-        2120,
-        460
+        1616,
+        416
       ],
       "parameters": {
         "fromEmail": "alerts@studio-sandbox.local",
         "toEmail": "frontdesk@studio-sandbox.local",
-        "subject": "=[S4 Fallback Alert] {{ $('Scrub PII & Normalize Event').item.json.workflow_name }}",
+        "subject": "=[S4 Fallback Alert] {{ $('Scrub PII and Normalize Event').item.json.workflow_name }}",
         "emailFormat": "text",
-        "text": "=Slack alert failed. Workflow: {{ $('Scrub PII & Normalize Event').item.json.workflow_name }}\nError: {{ $('Scrub PII & Normalize Event').item.json.error_message }}"
-      },
-      "credentials": {
-        "smtp": {
-          "name": "SMTP Credential"
-        }
+        "text": "=Slack alert failed. Workflow: {{ $('Scrub PII and Normalize Event').item.json.workflow_name }}\nError: {{ $('Scrub PII and Normalize Event').item.json.error_message }}"
       }
     },
     {
-      "id": "bd074097-a3c6-4bf8-ae74-7b71a68020ed",
-      "name": "Sticky Note d63f8651",
-      "type": "n8n-nodes-base.stickyNote",
+      "id": "29871170-d996-557a-b3f0-7d430689d639",
+      "name": "Complete Delivery Step",
+      "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        180,
-        140
+        1616,
+        192
       ],
-      "parameters": {
-        "content": "## 1. Error Capture & 30-Min Daytime Watchdog\n- Monitors 8AM\u20138PM studio sweeps for >35-min missed heartbeats\n- Scrubs client phones/emails before SHA-256 fingerprinting",
-        "color": 3,
-        "width": 880,
-        "height": 540
-      }
-    },
-    {
-      "id": "0ad0e2c8-f6cd-4db3-87e1-844cd3514455",
-      "name": "Sticky Note 67396ff4",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        1120,
-        140
-      ],
-      "parameters": {
-        "content": "## 2. 60-Min Cooldown & Dual-Channel Alert\n- Stays completely silent when healthy\n- Posts Slack webhook with Mailpit SMTP fallback",
-        "color": 4,
-        "width": 1200,
-        "height": 540
-      }
+      "parameters": {}
     }
   ],
   "connections": {
@@ -210,14 +226,14 @@
       "main": [
         [
           {
-            "node": "Scrub PII & Normalize Event",
+            "node": "Scrub PII and Normalize Event",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Scrub PII & Normalize Event": {
+    "Scrub PII and Normalize Event": {
       "main": [
         [
           {
@@ -228,11 +244,11 @@
         ]
       ]
     },
-    "Watchdog 30m (8AM\u20138PM)": {
+    "Watchdog 30m 8AM-8PM": {
       "main": [
         [
           {
-            "node": "Scrub PII & Normalize Event",
+            "node": "Scrub PII and Normalize Event",
             "type": "main",
             "index": 0
           }
@@ -243,38 +259,44 @@
       "main": [
         [
           {
-            "node": "Check >35m Silence & 60m Cooldown",
+            "node": "Check Over 35m Silence and 60m Cooldown",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Check >35m Silence & 60m Cooldown": {
+    "Check Over 35m Silence and 60m Cooldown": {
       "main": [
         [
           {
-            "node": "Alert Needed? (Silent Healthy)",
+            "node": "Alert Needed Silent Healthy",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Alert Needed? (Silent Healthy)": {
+    "Alert Needed Silent Healthy": {
       "main": [
         [
           {
-            "node": "Post Alert to Slack Webhook",
+            "node": "POST Alert to Slack Webhook",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Post Alert to Slack Webhook": {
+    "POST Alert to Slack Webhook": {
       "main": [
-        [],
+        [
+          {
+            "node": "Complete Delivery Step",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Send Fallback Alert Email",
@@ -289,5 +311,7 @@
     "executionOrder": "v1",
     "availableInMCP": true
   },
-  "pinData": {}
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
 }
